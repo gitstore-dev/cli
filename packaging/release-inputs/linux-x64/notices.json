@@ -7538,6 +7538,56 @@
         "generated": "corresponding-source",
         "releaseAsset": "gitstore-source-@VERSION@-@OS@-@ARCH@.tar.gz"
       }
+    },
+    {
+      "id": "comfy-table@7.2.2",
+      "license": "MIT",
+      "source": "https://static.crates.io/crates/comfy-table/comfy-table-7.2.2.crate",
+      "licenses": [
+        {
+          "path": "licenses/comfy-table@7.2.2/LICENSE",
+          "sha256": "8f0de5a27b703d337948a14f153ab4682fa34e56e0f7f8325f63ad409421ef27"
+        }
+      ],
+      "sourceArchive": {
+        "path": "sources/rust/comfy-table-7.2.2.crate",
+        "sha256": "958c5d6ecf1f214b4c2bbbbf6ab9523a864bd136dcf71a7e8904799acfe1ad47"
+      },
+      "correspondingSource": {
+        "generated": "corresponding-source",
+        "releaseAsset": "gitstore-source-@VERSION@-@OS@-@ARCH@.tar.gz"
+      },
+      "cargoSource": "registry+https://github.com/rust-lang/crates.io-index",
+      "declaredLicense": "MIT"
+    },
+    {
+      "id": "unicode-segmentation@1.13.3",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://static.crates.io/crates/unicode-segmentation/unicode-segmentation-1.13.3.crate",
+      "licenses": [
+        {
+          "path": "licenses/unicode-segmentation@1.13.3/COPYRIGHT",
+          "sha256": "23860c2a7b5d96b21569afedf033469bab9fe14a1b24a35068b8641c578ce24d"
+        },
+        {
+          "path": "licenses/unicode-segmentation@1.13.3/LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "licenses/unicode-segmentation@1.13.3/LICENSE-MIT",
+          "sha256": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0"
+        }
+      ],
+      "sourceArchive": {
+        "path": "sources/rust/unicode-segmentation-1.13.3.crate",
+        "sha256": "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
+      },
+      "correspondingSource": {
+        "generated": "corresponding-source",
+        "releaseAsset": "gitstore-source-@VERSION@-@OS@-@ARCH@.tar.gz"
+      },
+      "cargoSource": "registry+https://github.com/rust-lang/crates.io-index",
+      "declaredLicense": "MIT OR Apache-2.0"
     }
   ]
 }

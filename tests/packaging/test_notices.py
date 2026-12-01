@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import tomllib
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'runtime/packaging'))
@@ -10,6 +11,29 @@ import notices
 
 
 class NoticeTests(unittest.TestCase):
+    def test_table_dependencies_have_source_bound_notices_for_each_release_platform(self):
+        root = Path(__file__).resolve().parents[2]
+        lock = tomllib.loads((root / 'Cargo.lock').read_text())
+        for name, version in [('comfy-table', '7.2.2'), ('unicode-segmentation', '1.13.3')]:
+            package = next(p for p in lock['package'] if p['name'] == name and p['version'] == version)
+            identity = f'{name}@{version}'
+            archive = f'sources/rust/{name}-{version}.crate'
+            for platform in ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64']:
+                with self.subTest(component=identity, platform=platform):
+                    inputs = root / 'packaging/release-inputs' / platform
+                    materials = json.loads((inputs / 'materials.json').read_text())
+                    manifest = json.loads((inputs / 'notices.json').read_text())
+                    material, = [item for item in materials if item['path'] == archive]
+                    notice, = [item for item in manifest['components'] if item['id'] == identity]
+                    self.assertEqual(material['sha256'], package['checksum'])
+                    self.assertEqual(notice['sourceArchive'], {'path': archive, 'sha256': package['checksum']})
+                    self.assertEqual(notice['cargoSource'], package['source'])
+                    self.assertTrue(material['files'])
+                    self.assertEqual(notice['licenses'], [
+                        {'path': entry['path'], 'sha256': entry['sha256']}
+                        for entry in material['files']
+                    ])
+
     def test_same_package_version_cannot_hide_a_changed_git_commit_or_registry_checksum(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary).resolve()
