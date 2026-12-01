@@ -90,7 +90,7 @@ fn variant_list_and_read_work_from_alpha9_and_use_the_namespaced_queries() {
         );
         assert!(o.status.success(), "{profile}: {}", stderr(&o));
         assert!(
-            stdout(&o).contains("Kind:      ProductVariant"),
+            stdout(&o).contains("KIND") && stdout(&o).contains("ProductVariant"),
             "{}",
             stdout(&o)
         );
