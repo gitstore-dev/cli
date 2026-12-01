@@ -42,7 +42,11 @@ fn kind_slash_name_and_separate_arguments_send_the_same_request() {
         let o = h.run(&full);
         sent.push(worker.join().unwrap());
         assert!(o.status.success(), "{}", stderr(&o));
-        assert!(stdout(&o).contains("Name:      docs"), "{}", stdout(&o));
+        assert!(
+            stdout(&o).contains("NAME") && stdout(&o).contains("docs"),
+            "{}",
+            stdout(&o)
+        );
     }
     assert_eq!(sent[0]["variables"], sent[1]["variables"]);
     assert_eq!(
@@ -140,10 +144,10 @@ fn listing_in_a_missing_namespace_reports_the_namespace() {
 #[test]
 fn table_distinguishes_empty_conditions_from_a_ready_condition() {
     for (reply, expected) in [
-        (REPOSITORY, "Ready:     none reported (no conditions yet)"),
+        (REPOSITORY, "none reported (no conditions yet)"),
         (
             r#"{"data":{"repository":{"apiVersion":"v1","kind":"Repository","id":"r1","metadata":{"name":"docs","namespace":"shop"},"spec":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}}}}"#,
-            "Ready:     True",
+            "True",
         ),
     ] {
         let h = Harness::new();
@@ -158,6 +162,7 @@ fn table_distinguishes_empty_conditions_from_a_ready_condition() {
         ]);
         worker.join().unwrap();
         assert!(o.status.success(), "{}", stderr(&o));
+        assert!(stdout(&o).contains("READY"));
         assert!(stdout(&o).contains(expected), "{}", stdout(&o));
     }
 }

@@ -118,6 +118,10 @@ machine mode, stderr diagnostics are JSON objects with safe fields; raw GraphQL 
 remains on stdout. Honor `NO_COLOR`; redirected output has no ANSI styling. Markdown
 is rendered only on a TTY; redirection emits exact raw body. Unsupported formats fail
 before side effects. Streaming JSON is NDJSON, not an unterminated JSON array.
+Human tables use headers and aligned rows, retain Unicode, and escape terminal control
+characters. Rows remain on one line, including on narrow terminals. Authentication
+status reports local credential presence separately from server verification; it never
+includes credential contents.
 
 `--non-interactive` or `GITSTORE_NO_INPUT=1` never prompts or opens a browser. Missing
 credentials, target selection or destructive-action choices fail before submission.

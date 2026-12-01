@@ -2,10 +2,11 @@ use crate::{
     cli::Format,
     error::{Error, Result},
 };
+use comfy_table::{ContentArrangement, Table, presets::NOTHING};
 use serde::Serialize;
 use serde::ser::{SerializeMap, SerializeSeq, Serializer};
 use serde_json::{Value, json};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 
 #[derive(Serialize)]
 struct Envelope {
@@ -197,18 +198,29 @@ pub fn emit_raw(v: &Value, f: Format) -> Result<()> {
         .map_err(|_| Error::new(1, "OUTPUT", "Cannot write stdout"))
 }
 fn table(v: &Value) -> String {
-    let width = std::env::var("COLUMNS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(80)
-        .clamp(40, 240);
-    let color = io::stdout().is_terminal()
-        && std::env::var_os("NO_COLOR").is_none()
-        && std::env::var("TERM").is_ok_and(|term| term != "dumb");
-    table_with(v, width, color)
+    table_with(v, 80, false)
 }
 
-fn table_with(v: &Value, width: usize, color: bool) -> String {
+fn table_with(v: &Value, width: usize, _color: bool) -> String {
+    fn new_table(_width: usize) -> Table {
+        let mut table = Table::new();
+        table
+            .load_preset(NOTHING)
+            .set_content_arrangement(ContentArrangement::Disabled);
+        table
+    }
+    fn format_table(mut table: Table) -> String {
+        for column in table.column_iter_mut() {
+            column.set_padding((0, 2));
+        }
+        let rendered = table.to_string();
+        let mut output = String::new();
+        for line in rendered.lines() {
+            output.push_str(line.trim_end());
+            output.push('\n');
+        }
+        output
+    }
     fn cell(v: &Value) -> String {
         if v.is_null() {
             return "-".into();
@@ -220,7 +232,7 @@ fn table_with(v: &Value, width: usize, color: bool) -> String {
         };
         s.chars()
             .flat_map(|c| {
-                if c.is_control() || !c.is_ascii() {
+                if c.is_control() {
                     c.escape_default().collect::<String>()
                 } else {
                     c.to_string()
@@ -235,64 +247,67 @@ fn table_with(v: &Value, width: usize, color: bool) -> String {
             if items.is_empty() {
                 return "No results\n".into();
             }
-            let mut text = format!("RESULTS ({})\n", items.len());
-            for item in items {
-                text.push_str(&table_with(item, width, color));
+            let mut table = new_table(width);
+            if items.iter().all(Value::is_object) {
+                let keys: Vec<_> = items
+                    .iter()
+                    .filter_map(Value::as_object)
+                    .flat_map(|item| item.keys().cloned())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                if keys.is_empty() {
+                    table.set_header(["RESULT"]);
+                    for item in items {
+                        table.add_row([cell(item)]);
+                    }
+                } else {
+                    table.set_header(
+                        keys.iter()
+                            .map(|key| cell(&Value::String(key.to_uppercase()))),
+                    );
+                    for item in items {
+                        table.add_row(keys.iter().map(|key| cell(&item[key])));
+                    }
+                }
+            } else {
+                table.set_header(["RESULT"]);
+                for item in items {
+                    table.add_row([cell(item)]);
+                }
             }
-            text
+            format_table(table)
         }
         Value::Object(_)
             if v["metadata"].is_object()
                 && v["spec"].is_object()
                 && v["apiVersion"].is_string() =>
         {
-            let ready = ready_cell(v);
-            format!(
-                "RESOURCE\n  Kind:      {}\n  Namespace: {}\n  Name:      {}\n  Title:     {}\n  Ready:     {}\n",
+            let ready = cell(&Value::String(ready_cell(v)));
+            let mut table = new_table(width);
+            table.set_header(["KIND", "NAMESPACE", "NAME", "TITLE", "READY"]);
+            table.add_row([
                 cell(&v["kind"]),
                 cell(&v["metadata"]["namespace"]),
                 cell(&v["metadata"]["name"]),
                 cell(&v["spec"]["title"]),
-                ready
-            )
+                ready,
+            ]);
+            format_table(table)
         }
         Value::Object(_) if v["items"].is_array() && v["pageInfo"].is_object() => {
-            let mut text = if color {
-                "\x1b[1mRESOURCES\x1b[0m\n".to_owned()
-            } else {
-                "RESOURCES\n".to_owned()
-            };
-            let compact = width < 70;
-            if compact {
-                text.push_str("NAME                 KIND\n");
-            } else {
-                text.push_str("KIND             NAMESPACE        NAME                 TITLE\n");
-            }
+            let mut text = String::new();
+            let mut table = new_table(width);
+            table.set_header(["KIND", "NAMESPACE", "NAME", "TITLE"]);
             for item in v["items"].as_array().into_iter().flatten() {
-                let field = |value: &Value, width: usize| {
-                    let s = cell(value);
-                    let s: String = s.chars().take(width).collect();
-                    format!("{s:width$}")
-                };
-                if compact {
-                    text.push_str(&format!(
-                        "{} {}\n",
-                        field(&item["metadata"]["name"], 20),
-                        field(&item["kind"], width.saturating_sub(21))
-                    ));
-                    continue;
-                }
-                text.push_str(&format!(
-                    "{} {} {} {}\n",
-                    field(&item["kind"], 16),
-                    field(&item["metadata"]["namespace"], 16),
-                    field(&item["metadata"]["name"], 20),
-                    cell(&item["spec"]["title"])
-                        .chars()
-                        .take(width.saturating_sub(55))
-                        .collect::<String>()
-                ));
+                table.add_row([
+                    cell(&item["kind"]),
+                    cell(&item["metadata"]["namespace"]),
+                    cell(&item["metadata"]["name"]),
+                    cell(&item["spec"]["title"]),
+                ]);
             }
+            text.push_str(&format_table(table));
             text.push_str(&format!(
                 "Page: {} item(s); has next: {}\n",
                 v["items"].as_array().map_or(0, Vec::len),
@@ -301,38 +316,68 @@ fn table_with(v: &Value, width: usize, color: bool) -> String {
             text
         }
         Value::Object(_)
+            if v["present"].is_boolean()
+                && v["verified"].is_boolean()
+                && v.get("account").is_some()
+                && v.get("endpoint").is_some() =>
+        {
+            let mut table = new_table(width);
+            table.set_header(["CREDENTIAL", "VERIFICATION", "ACCOUNT", "ENDPOINT"]);
+            table.add_row([
+                if v["present"] == true {
+                    "Stored locally"
+                } else {
+                    "Not found"
+                }
+                .to_owned(),
+                if v["verified"] == true {
+                    "Verified"
+                } else {
+                    "Not verified by server"
+                }
+                .to_owned(),
+                cell(&v["account"]),
+                cell(&v["endpoint"]),
+            ]);
+            format_table(table)
+        }
+        Value::Object(_)
             if v["items"]
                 .as_array()
                 .is_some_and(|items| items.iter().all(|item| item.get("submission").is_some())) =>
         {
             let items = v["items"].as_array().expect("checked array");
-            let mut text = format!("RESULTS ({})\n", items.len());
+            let mut table = new_table(width);
+            table.set_header(["KIND", "NAME", "SUBMISSION", "ADMISSION", "READINESS"]);
             for item in items {
-                text.push_str(&format!(
-                    "  {} / {}: submission={}, admission={}, readiness={}\n",
+                table.add_row([
                     cell(&item["kind"]),
                     cell(&item["metadata"]["name"]),
                     cell(&item["submission"]),
                     cell(&item["admission"]),
-                    cell(&item["readiness"])
-                ));
+                    cell(&item["readiness"]),
+                ]);
             }
-            text
+            format_table(table)
         }
-        Value::Object(obj) => obj
-            .iter()
-            .map(|(k, v)| {
-                format!(
-                    "  {}: {}\n",
-                    cell(&Value::String(k.clone())),
-                    cell(v)
-                        .chars()
-                        .take(width.saturating_sub(k.len() + 4))
-                        .collect::<String>()
-                )
-            })
-            .collect(),
-        _ => format!("{}\n", cell(v)),
+        Value::Object(obj) => {
+            if obj.is_empty() {
+                return "No results\n".to_owned();
+            }
+            let mut table = new_table(width);
+            table.set_header(
+                obj.keys()
+                    .map(|key| cell(&Value::String(key.to_uppercase()))),
+            );
+            table.add_row(obj.values().map(cell));
+            format_table(table)
+        }
+        _ => {
+            let mut table = new_table(width);
+            table.set_header(["RESULT"]);
+            table.add_row([cell(v)]);
+            format_table(table)
+        }
     }
 }
 pub fn diagnostic(e: &Error, machine: bool) {
@@ -439,10 +484,7 @@ mod tests {
             );
             assert_eq!(render(&input, Format::Json, kind).unwrap(), expected_json);
             assert_eq!(render(&input, Format::Yaml, kind).unwrap(), expected_yaml);
-            assert_eq!(
-                table_with(&input, 80, false),
-                "  id: item\n  state: ready\n"
-            );
+            assert_eq!(table_with(&input, 80, false), "ID    STATE\nitem  ready\n");
         }
         let page = json!({"items":[],"pageInfo":{"hasNextPage":false}});
         assert_eq!(
@@ -455,7 +497,7 @@ mod tests {
         );
         assert_eq!(
             table_with(&page, 80, false),
-            "RESOURCES\nKIND             NAMESPACE        NAME                 TITLE\nPage: 0 item(s); has next: false\n"
+            "KIND  NAMESPACE  NAME  TITLE\nPage: 0 item(s); has next: false\n"
         );
         let resource = json!({"apiVersion":"v1","kind":"Product","metadata":{"name":"hat","namespace":"shop"},"spec":{"title":"Hat"}});
         assert_eq!(
@@ -468,7 +510,7 @@ mod tests {
         );
         assert_eq!(
             table_with(&resource, 80, false),
-            "RESOURCE\n  Kind:      Product\n  Namespace: shop\n  Name:      hat\n  Title:     Hat\n  Ready:     - (status not returned)\n"
+            "KIND     NAMESPACE  NAME  TITLE  READY\nProduct  shop       hat   Hat    - (status not returned)\n"
         );
     }
 
@@ -484,12 +526,56 @@ mod tests {
     }
 
     #[test]
+    fn tables_preserve_unicode_sanitize_controls_and_show_auth_state() {
+        let page = json!({"items":[{"kind":"Product","metadata":{"namespace":"商店","name":"café"},"spec":{"title":"猫\u{001b}[31m"}}],"pageInfo":{"hasNextPage":false}});
+        let rendered = table_with(&page, 80, false);
+        assert!(rendered.contains("商店") && rendered.contains("café") && rendered.contains("猫"));
+        assert!(!rendered.contains('\u{1b}'));
+        let auth = table_with(
+            &json!({"account":"alice","endpoint":"https://example.test","present":true,"verified":false}),
+            80,
+            false,
+        );
+        assert!(
+            auth.contains("CREDENTIAL")
+                && auth.contains("Stored locally")
+                && auth.contains("Not verified by server")
+        );
+        let absent = table_with(
+            &json!({"account":"alice","endpoint":"https://example.test","present":false,"verified":false}),
+            40,
+            false,
+        );
+        assert!(absent.contains("Not found"));
+    }
+
+    #[test]
+    fn standard_results_have_headers_and_one_row_at_every_width() {
+        let cases = [
+            json!({"account":"alice","endpoint":"https://example.test","present":true,"verified":false}),
+            json!({"context":"work","account":"alice","endpoint":"https://example.test"}),
+            json!({"valid":true,"diagnostics":[]}),
+            json!({"deploymentId":"d1","state":"ready","operationId":"op1"}),
+            json!({"items":[{"kind":"Product","metadata":{"name":"café"},"submission":"unknown","admission":"unverified","readiness":"unverified"}]}),
+            json!([{"name":"work","selected":true,"endpoint":"https://example.test","account":"alice"}]),
+        ];
+        for value in cases {
+            let wide = table_with(&value, 240, false);
+            assert_eq!(wide, table_with(&value, 40, false));
+            assert_eq!(wide.lines().count(), 2, "{wide}");
+            assert!(!wide.contains('\u{1b}'));
+            assert!(!wide.contains('+'));
+        }
+    }
+
+    #[test]
     fn mutation_table_keeps_uncertain_states_visible() {
         let result = json!({"items":[{"kind":"Product","metadata":{"name":"hat"},"submission":"unknown","admission":"unverified","readiness":"unverified"}]});
         let rendered = table_with(&result, 80, false);
-        assert!(rendered.contains("Product / hat"));
-        assert!(rendered.contains("submission=unknown"));
-        assert!(rendered.contains("admission=unverified"));
+        assert!(rendered.contains("Product"));
+        assert!(rendered.contains("hat"));
+        assert!(rendered.contains("unknown"));
+        assert!(rendered.contains("unverified"));
     }
 
     #[test]
