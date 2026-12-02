@@ -126,6 +126,7 @@ fn run_starter_case(batch_size: Option<&str>) {
         .expect("set GITSTORE_SEED_ARCHIVES to downloaded v0.1.0 release assets");
     let archive = Path::new(&archive_root).join("gitstore-categories-0.1.0-starter.tar.gz");
     let state = directory.join("seed-state");
+    let cache = directory.join("seed-cache");
     let mut common = vec![
         "--namespace",
         namespace.as_str(),
@@ -136,8 +137,6 @@ fn run_starter_case(batch_size: Option<&str>) {
         "--timeout",
         "180s",
         "seed",
-        "--archive",
-        archive.to_str().unwrap(),
         "--state-dir",
         state.to_str().unwrap(),
         "--author-name",
@@ -146,7 +145,9 @@ fn run_starter_case(batch_size: Option<&str>) {
         "seed@example.test",
     ];
     if let Some(size) = batch_size {
-        common.extend(["--batch-size", size]);
+        common.extend(["--batch-size", size, "--archive", archive.to_str().unwrap()]);
+    } else {
+        common.extend(["--cache-dir", cache.to_str().unwrap()]);
     }
     // Repository storage becomes available asynchronously. Dry-run is read-only.
     let deadline = Instant::now() + Duration::from_secs(90);
@@ -200,10 +201,11 @@ fn run_starter_case(batch_size: Option<&str>) {
     }
     let _ = child.kill();
     let _ = child.wait();
-    let resumed = invoke(&config, credential, &directory, &common)
-        .arg("--resume")
-        .output()
-        .unwrap();
+    let mut resume_command = invoke(&config, credential, &directory, &common);
+    if batch_size.is_none() {
+        resume_command.arg("--offline");
+    }
+    let resumed = resume_command.arg("--resume").output().unwrap();
     assert!(
         resumed.status.success(),
         "{}",
@@ -214,10 +216,11 @@ fn run_starter_case(batch_size: Option<&str>) {
     assert_eq!(result["data"]["materialization"], "observed");
     assert_eq!(result["data"]["admission"], "unverified");
     assert_eq!(result["data"]["readiness"], "unverified");
-    let again = invoke(&config, credential, &directory, &common)
-        .arg("--resume")
-        .output()
-        .unwrap();
+    let mut again_command = invoke(&config, credential, &directory, &common);
+    if batch_size.is_none() {
+        again_command.arg("--offline");
+    }
+    let again = again_command.arg("--resume").output().unwrap();
     assert!(
         again.status.success(),
         "{}",

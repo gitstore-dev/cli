@@ -24,6 +24,8 @@ the linked architecture/contract references.
 [Remote CLI](validation/remote-cli.md) records scoped implementation checks.
 [Seed](validation/seed.md) records fixed-release acquisition, interrupted imports,
 dependency notices and executable size evidence.
+[OCI acquisition](validation/seed-oci.md) records registry/cache trust boundaries,
+conformance, dependency selection and the additional CLI footprint.
 [Local runtime](validation/local-runtime.md) indexes durable source acceptance,
 material failures and requirement traceability. Release qualification binds
 published support to exact source/artifact hashes and host receipts. Historical

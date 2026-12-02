@@ -1,4 +1,4 @@
-//! Fixed, reviewed v0.1.0 release reader. No registry/catalogue credentials cross.
+//! Bounded gitstore.seed/v1 payload reader and reviewed v0.1.0 trust anchors.
 use crate::{
     error::{Error, Result},
     input,
@@ -67,8 +67,10 @@ pub struct Package {
     pub root: tempfile::TempDir,
     pub records: Vec<Record>,
     pub archive_digest: String,
-    pub manifest_digest: String,
+    pub manifest_digest: Option<String>,
     pub selection: String,
+    pub version: String,
+    pub requirements: Value,
 }
 pub fn identities(selection: &str) -> Result<(&'static str, &'static str, usize)> {
     match selection {
@@ -84,78 +86,6 @@ pub fn identities(selection: &str) -> Result<(&'static str, &'static str, usize)
         )),
         _ => Err(Error::usage("Select starter or full")),
     }
-}
-pub fn acquire(selection: &str, archive: Option<&Path>, end: Instant) -> Result<Package> {
-    let (expected, manifest, count) = identities(selection)?;
-    let temporary = temporary()?;
-    let downloaded = temporary.path().join("seed.tar.gz");
-    let source = if let Some(path) = archive {
-        path
-    } else {
-        crate::initialize_http_tls();
-        let client = reqwest::blocking::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| Error::remote("Cannot initialize seed download"))?;
-        let mut url = url::Url::parse(&format!("https://github.com/gitstore-dev/data/releases/download/v0.1.0/gitstore-categories-0.1.0-{selection}.tar.gz")).unwrap();
-        let mut output = io(File::create(&downloaded))?;
-        for attempt in 0..=3 {
-            deadline(end)?;
-            let mut response = client
-                .get(url.clone())
-                .timeout(end.saturating_duration_since(Instant::now()))
-                .send()
-                .map_err(|_| Error::remote("Seed download failed; retry or supply --archive"))?;
-            if response.status().is_redirection() {
-                check(attempt < 3, "too many release redirects")?;
-                let next = response
-                    .headers()
-                    .get(reqwest::header::LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| url.join(v).ok())
-                    .ok_or_else(|| invalid("invalid release redirect"))?;
-                check(
-                    next.scheme() == "https"
-                        && next.username().is_empty()
-                        && next.password().is_none()
-                        && next.port_or_known_default() == Some(443)
-                        && matches!(
-                            next.host_str(),
-                            Some(
-                                "github.com"
-                                    | "release-assets.githubusercontent.com"
-                                    | "objects.githubusercontent.com"
-                            )
-                        ),
-                    "unsafe release redirect",
-                )?;
-                url = next;
-                continue;
-            }
-            if !response.status().is_success() {
-                return Err(Error::remote("Published seed archive unavailable"));
-            }
-            check(
-                response.content_length().is_none_or(|n| n <= MAX_ARCHIVE),
-                "compressed size exceeds limit",
-            )?;
-            let size = io(std::io::copy(
-                &mut response.by_ref().take(MAX_ARCHIVE + 1),
-                &mut output,
-            ))?;
-            check(size <= MAX_ARCHIVE, "compressed size exceeds limit")?;
-            break;
-        }
-        downloaded.as_path()
-    };
-    let mut package = verify(source, expected, selection, end)?;
-    check(
-        package.records.len() == count,
-        "published resource count differs",
-    )?;
-    package.manifest_digest = format!("sha256:{manifest}");
-    Ok(package)
 }
 
 fn path_limit(path: &str) -> Result<u64> {
@@ -334,10 +264,9 @@ pub fn verify(archive: &Path, expected: &str, selection: &str, end: Instant) -> 
         input::bounded_json(&text, 64 * 1024 * 1024)
     };
     let bundle = read("bundle.json")?;
-    check(
-        bundle["package_format"] == "gitstore.seed/v1",
-        "unsupported package format",
-    )?;
+    if bundle["package_format"] != "gitstore.seed/v1" {
+        return Err(Error::unsupported("gitstore.seed/v1 package format"));
+    }
     keys(
         &bundle,
         &[
@@ -353,16 +282,28 @@ pub fn verify(archive: &Path, expected: &str, selection: &str, end: Instant) -> 
             "expanded_bytes",
         ],
     )?;
+    let version = bundle["dataset"]["version"]
+        .as_str()
+        .filter(|v| {
+            !v.is_empty()
+                && v.len() <= 64
+                && v.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b'+'))
+        })
+        .ok_or_else(|| invalid("unsupported dataset version"))?
+        .to_owned();
     check(
         bundle["dataset"]
-            == json!({"name":"shopify-categories","version":"0.1.0","selection":selection,"metadata":"dataset.json"}),
+            == json!({"name":"shopify-categories","version":version,"selection":selection,"metadata":"dataset.json"}),
         "dataset identity differs",
     )?;
-    check(
-        bundle["requirements"]
-            == json!({"capabilities":["repository-scoped-namespace-inference"],"resource_apis":[API]}),
-        "unsupported target requirements",
-    )?;
+    if bundle["requirements"]
+        != json!({"capabilities":["repository-scoped-namespace-inference"],"resource_apis":[API]})
+    {
+        return Err(Error::unsupported(
+            "supported seed target capabilities and resource APIs",
+        ));
+    }
     check(
         bundle["licenses"] == json!(["LICENSE", "LICENSE-SHOPIFY"]),
         "missing license notices",
@@ -382,7 +323,7 @@ pub fn verify(archive: &Path, expected: &str, selection: &str, end: Instant) -> 
     check(*declared == actual, "file inventory/checksum mismatch")?;
     let metadata = read("dataset.json")?;
     check(
-        metadata["dataset_version"] == "0.1.0" && metadata["selection"] == selection,
+        metadata["dataset_version"] == version && metadata["selection"] == selection,
         "metadata identity mismatch",
     )?;
     let records: Vec<Record> = serde_json::from_value(metadata["inventory"].clone())
@@ -432,6 +373,12 @@ pub fn verify(archive: &Path, expected: &str, selection: &str, end: Instant) -> 
         )?;
         keys(&front, &["apiVersion", "kind", "metadata", "spec"])?;
         keys(&front["metadata"], &["name", "annotations"])?;
+        check(
+            front["metadata"]["annotations"]
+                .as_object()
+                .is_some_and(|a| a.iter().all(|(k, v)| !k.is_empty() && v.is_string())),
+            "invalid provenance annotations",
+        )?;
         check(
             front["metadata"]["name"] == record.name
                 && front["spec"]["title"] == record.title
@@ -490,8 +437,10 @@ pub fn verify(archive: &Path, expected: &str, selection: &str, end: Instant) -> 
         root,
         records,
         archive_digest: format!("sha256:{expected}"),
-        manifest_digest: String::new(),
+        manifest_digest: None,
         selection: selection.into(),
+        version,
+        requirements: bundle["requirements"].clone(),
     })
 }
 fn keys(value: &Value, expected: &[&str]) -> Result<()> {
@@ -560,14 +509,16 @@ pub(crate) mod tests {
             root,
             records,
             archive_digest: format!("sha256:{}", "a".repeat(64)),
-            manifest_digest: format!("sha256:{}", "b".repeat(64)),
+            manifest_digest: Some(format!("sha256:{}", "b".repeat(64))),
             selection: "starter".into(),
+            version: "0.1.0".into(),
+            requirements: json!({"capabilities":["repository-scoped-namespace-inference"],"resource_apis":[API]}),
         }
     }
     fn encoded(value: &Value) -> Vec<u8> {
         format!("{}\n", serde_json::to_string_pretty(value).unwrap()).into_bytes()
     }
-    fn archive(files: BTreeMap<String, Vec<u8>>) -> Vec<u8> {
+    pub(crate) fn archive(files: BTreeMap<String, Vec<u8>>) -> Vec<u8> {
         let mut tar = Vec::new();
         for name in std::iter::once("bundle.json").chain(
             files
@@ -589,7 +540,7 @@ pub(crate) mod tests {
         gzip.write_all(&tar).unwrap();
         gzip.finish().unwrap()
     }
-    fn files() -> BTreeMap<String, Vec<u8>> {
+    pub(crate) fn files() -> BTreeMap<String, Vec<u8>> {
         let package = fixture();
         let mut files = BTreeMap::new();
         for path in package
@@ -610,7 +561,7 @@ pub(crate) mod tests {
             .map(|(path, data)| json!({"path":path,"bytes":data.len(),"sha256":hash(data)}))
             .collect();
         let mut bundle = json!({"package_format":"gitstore.seed/v1","dataset":{"name":"shopify-categories","version":"0.1.0","selection":"starter","metadata":"dataset.json"},
-            "source":{},"provenance":{},"requirements":{"capabilities":["repository-scoped-namespace-inference"],"resource_apis":[API]},
+            "source":{"repository":"https://github.com/gitstore-dev/data","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"provenance":{},"requirements":{"capabilities":["repository-scoped-namespace-inference"],"resource_apis":[API]},
             "resources":{"resources":3,"roots":1},"licenses":["LICENSE","LICENSE-SHOPIFY"],"files":inventory,"file_count":files.len()+1,"expanded_bytes":0});
         let rest: usize = files.values().map(Vec::len).sum();
         loop {
@@ -716,25 +667,16 @@ pub(crate) mod tests {
         assert_eq!(bytes, input);
     }
     #[test]
-    #[ignore = "Contacts the public trusted v0.1.0 release; no catalogue credentials"]
-    fn published_online_starter_is_pinned() {
-        let package = acquire("starter", None, Instant::now() + Duration::from_secs(60)).unwrap();
-        assert_eq!(package.records.len(), 266);
-        assert_eq!(
-            package.manifest_digest,
-            format!("sha256:{}", identities("starter").unwrap().1)
-        );
-    }
-    #[test]
     #[ignore = "Requires downloaded published v0.1.0 archives; set GITSTORE_SEED_ARCHIVES"]
     fn published_v010_starter_and_full_are_compatible() {
         let directory = std::env::var("GITSTORE_SEED_ARCHIVES").unwrap();
         for selection in ["starter", "full"] {
             let path =
                 Path::new(&directory).join(format!("gitstore-categories-0.1.0-{selection}.tar.gz"));
-            let package = acquire(
+            let package = verify(
+                &path,
+                identities(selection).unwrap().0,
                 selection,
-                Some(&path),
                 Instant::now() + Duration::from_secs(300),
             )
             .unwrap();

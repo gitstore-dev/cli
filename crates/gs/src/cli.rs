@@ -340,9 +340,31 @@ pub struct CreateArgs {
 pub struct SeedArgs {
     #[arg(long, default_value="starter", value_parser=["starter", "full"])]
     pub selection: String,
-    /// Use a downloaded v0.1.0 archive instead of accessing GitHub Releases.
+    /// Use a local archive instead of accessing an OCI registry.
     #[arg(long)]
     pub archive: Option<PathBuf>,
+    /// OCI reference; defaults to the reviewed v0.1.0 selection in GHCR.
+    #[arg(long, conflicts_with = "archive")]
+    pub package: Option<String>,
+    /// Approved SHA-256 manifest identity for an artifact outside the reviewed release.
+    #[arg(long, conflicts_with = "archive")]
+    pub expected_manifest_digest: Option<String>,
+    #[arg(long, requires = "archive")]
+    pub expected_archive_digest: Option<String>,
+    /// Explicit protected registry credentials; never catalogue credentials.
+    #[arg(long, conflicts_with = "archive")]
+    pub registry_credentials: Option<PathBuf>,
+    /// Explicitly permitted separate token-service URL origin.
+    #[arg(long, conflicts_with = "archive")]
+    pub registry_token_origin: Option<String>,
+    #[arg(long, conflicts_with = "archive")]
+    pub registry_allow_loopback_http: bool,
+    /// Optional private digest-addressed cache (maximum 256 MiB).
+    #[arg(long, conflicts_with = "archive")]
+    pub cache_dir: Option<PathBuf>,
+    /// Acquire from the explicit cache/archive without registry requests.
+    #[arg(long)]
+    pub offline: bool,
     /// Absolute private directory retaining the receipt and owned Git objects.
     #[arg(long, required_unless_present = "dry_run")]
     pub state_dir: Option<PathBuf>,

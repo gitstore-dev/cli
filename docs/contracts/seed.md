@@ -4,11 +4,47 @@
 Git and GraphQL, without a daemon or external Git/ORAS executable. Starter (266
 categories) is the default; `--selection full` explicitly selects 64,292.
 
-The initial reader uses the published GitHub Release archives, whose bytes are
-identical to the OCI layers. The archive and manifest digests are pinned to the
-reviewed v0.1.0 release. This is a fixed trusted-release policy, not verification
-of arbitrary publisher signatures. `--archive` supplies the same bytes offline.
-Arbitrary OCI references, private registries and future versions remain #58 work.
+The reader consumes OCI artifacts or local archives whose bytes are the OCI
+layers. The default archive and manifest digests are pinned to the reviewed
+v0.1.0 release. `--archive` supplies those same bytes offline.
+The OCI reader accepts `--package REGISTRY/REPOSITORY:TAG` or a SHA-256 digest
+reference. Without a source override it selects
+`ghcr.io/gitstore-dev/data:0.1.0-starter` (or `0.1.0-full`). Starter remains the
+default. The reviewed v0.1.0 manifest/archive digests remain the default trust
+anchors, including mirrors. An explicit digest reference is itself an operator
+trust anchor. Other tagged artifacts require an explicit approved
+`--expected-manifest-digest`; local archives use `--expected-archive-digest`.
+Checksums establish integrity against that operator-supplied trust anchor; they
+do not independently authenticate a publisher or verify signatures. Unknown
+formats, capabilities, APIs and selections fail before writes.
+
+On a cache miss, a tag is resolved once and compared with the trusted digest,
+and the manifest, empty config and single layer are verified before extraction.
+Resume fetches the immutable digest; it never follows a moved tag. Archive-only
+inputs report a manifest identity only for the reviewed release, where the
+archive/manifest pairing is pinned. Content identity is the archive SHA-256.
+
+Registry authentication is anonymous by default. Explicit
+`--registry-credentials FILE` consumes protected JSON containing `registry`
+(exact URL origin), `account`, and either `username`/`password` or `token`.
+No Docker config, credential helpers, GitStore tokens or daemon are consulted.
+A separate authentication origin must be explicitly permitted with
+`--registry-token-origin URL`. HTTPS is required; the explicit fixture option
+`--registry-allow-loopback-http` permits only literal loopback/localhost HTTP.
+Credentials are not forwarded across download redirects or to unapproved token
+services. Errors do not expose URLs, response bodies, credentials or signed queries.
+
+`--cache-dir` opts into an absolute owned 0700 directory with an exclusive lock,
+atomic 0600 digest-addressed entries, at most eight content files and 256 MiB.
+Existing unknown files are preserved and rejected. Cache use re-verifies bytes;
+no tag mappings, credentials or extraction trees are retained. Exhaustion fails
+without eviction. `--offline` requires this cache or `--archive` and makes no
+registry requests; it does not turn the seed command's target checks offline.
+Cache hits prove content identity, not current registry authorization.
+Staging remains temporary and bounded without a cache. Downloads have one shared
+deadline, at most one in flight, 32 HTTP exchanges, at most three redirects per
+request, 1 MiB per metadata response and 128 MiB per archive. Interrupted downloads leave no completed cache
+entry; retry uses a fresh temporary file. No executable package content runs.
 
 Inputs: selected context/installation, namespace, repository and branch; explicit
 `--author-name` and `--author-email`; `--state-dir` for execution; `--dry-run`,
