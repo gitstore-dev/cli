@@ -1,4 +1,4 @@
-//! GitStore remote CLI. Resource writes use only public GraphQL.
+//! GitStore CLI: resource commands use GraphQL; repository sync and seeding use public Git.
 pub mod auth;
 pub mod auth_storage;
 pub mod authoring;
@@ -22,6 +22,8 @@ pub mod resources;
 #[cfg(unix)]
 pub mod runtime_credentials;
 pub mod scoped_authoring;
+pub mod seed;
+pub mod seed_bundle;
 pub mod watch;
 pub mod watch_checkpoint;
 use cli::*;
@@ -195,6 +197,10 @@ fn dispatch(cli: &Cli) -> Result<()> {
     let cfg = config::load(&p)?;
     let e = cfg.effective(cli)?;
     let value = match &cli.command {
+        Command::Seed(args) => {
+            let value = seed::dispatch(cli, &e, args)?;
+            return output::emit_kind(&value, cli.format(), "SeedResult");
+        }
         Command::Context {
             command: ContextCommand::Show,
         } => e.summary(),

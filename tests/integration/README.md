@@ -1,5 +1,13 @@
 # Published-image integration checks
 
+`GITSTORE_SEED_ARCHIVES=/absolute/release-assets scripts/test-integration.sh --seed`
+also exercises published v0.1.0 starter dry-run, bounded multi-push execution,
+process interruption, resume and a zero-new-push rerun in a separate disposable
+namespace. Download the starter archive from the data release first. This option
+requires latest images with the alpha.12 namespace-inference contract and cannot
+be combined with `--alpha9`. It reports submission/materialization separately from
+unverified terminal admission and readiness. It is opt-in, not added to normal CI.
+
 Run from the repository root with Python 3, Docker Compose v2, the pinned Rust
 toolchain, and access to public GHCR images:
 

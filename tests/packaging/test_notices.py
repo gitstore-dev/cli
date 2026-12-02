@@ -11,10 +11,10 @@ import notices
 
 
 class NoticeTests(unittest.TestCase):
-    def test_table_dependencies_have_source_bound_notices_for_each_release_platform(self):
+    def test_cli_dependencies_have_source_bound_notices_for_each_release_platform(self):
         root = Path(__file__).resolve().parents[2]
         lock = tomllib.loads((root / 'Cargo.lock').read_text())
-        for name, version in [('comfy-table', '7.2.2'), ('unicode-segmentation', '1.13.3')]:
+        for name, version in [('comfy-table', '7.2.2'), ('unicode-segmentation', '1.13.3'), ('flate2', '1.1.11'), ('miniz_oxide', '0.9.1'), ('adler2', '2.0.1'), ('simd-adler32', '0.3.10'), ('crc32fast', '1.5.6')]:
             package = next(p for p in lock['package'] if p['name'] == name and p['version'] == version)
             identity = f'{name}@{version}'
             archive = f'sources/rust/{name}-{version}.crate'

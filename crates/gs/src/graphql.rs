@@ -145,6 +145,8 @@ pub struct Client {
     endpoint: String,
     token: Option<Secret>,
     deadline: Instant,
+    read_retries: u8,
+    seed_backoff: bool,
 }
 impl Client {
     pub fn new(endpoint: &str, token: Secret, timeout: Duration) -> Result<Self> {
@@ -152,6 +154,20 @@ impl Client {
     }
     pub fn anonymous(endpoint: &str, timeout: Duration) -> Result<Self> {
         Self::configured(endpoint, None, timeout)
+    }
+    /// Long-running seed reads share one deadline and never retry mutations.
+    pub(crate) fn for_seed(endpoint: &str, token: Secret, timeout: Duration) -> Result<Self> {
+        let mut client = Self::new(endpoint, token, timeout)?;
+        client.read_retries = 7;
+        client.seed_backoff = true;
+        Ok(client)
+    }
+    fn read_delay(&self, attempt: u8) -> Duration {
+        if self.seed_backoff {
+            Duration::from_millis(250 * (1u64 << attempt.min(4)))
+        } else {
+            Duration::from_millis(100)
+        }
     }
     fn configured(endpoint: &str, token: Option<Secret>, timeout: Duration) -> Result<Self> {
         crate::initialize_http_tls();
@@ -165,6 +181,8 @@ impl Client {
             endpoint: endpoint.into(),
             token,
             deadline: Instant::now() + timeout,
+            read_retries: 2,
+            seed_backoff: false,
         })
     }
     pub fn execute(&self, request: &Request) -> Result<Reply> {
@@ -178,7 +196,7 @@ impl Client {
         })
     }
     fn execute_inner(&self, request: &Request) -> Result<Reply> {
-        for attempt in 0..3 {
+        for attempt in 0..=self.read_retries {
             let remaining = self
                 .deadline
                 .checked_duration_since(Instant::now())
@@ -198,8 +216,8 @@ impl Client {
                             Error::deadline().uncertain()
                         });
                     }
-                    if request.read_only && attempt < 2 {
-                        self.pause(Duration::from_millis(100))?;
+                    if request.read_only && attempt < self.read_retries {
+                        self.pause(self.read_delay(attempt))?;
                         continue;
                     }
                     return Err(if request.read_only {
@@ -211,7 +229,10 @@ impl Client {
                 }
             };
             let status = response.status().as_u16();
-            if request.read_only && attempt < 2 && (status == 429 || matches!(status, 502..=504)) {
+            if request.read_only
+                && attempt < self.read_retries
+                && (status == 429 || matches!(status, 502..=504))
+            {
                 let delay = response
                     .headers()
                     .get("retry-after")
@@ -223,7 +244,7 @@ impl Client {
                                 .map(|d| d.duration_since(SystemTime::now()).unwrap_or_default())
                         })
                     })
-                    .unwrap_or(Duration::from_millis(100));
+                    .unwrap_or_else(|| self.read_delay(attempt));
                 self.pause(delay)?;
                 continue;
             }
@@ -232,7 +253,7 @@ impl Client {
                     401 | 403 => Error::auth("Server denied authentication or authorization"),
                     404 => Error::new(4, "NOT_FOUND", "Public target not found"),
                     409 => Error::new(5, "CONFLICT", "Server reported a conflict"),
-                    _ => Error::remote("HTTP request failed"),
+                    _ => Error::remote(&format!("HTTP request failed (status {status})")),
                 });
             }
             let mut bytes = Vec::new();

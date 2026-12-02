@@ -109,8 +109,11 @@ impl<'de> Deserialize<'de> for Unique {
     }
 }
 pub fn json(s: &str) -> Result<Value> {
-    if s.len() > LIMIT {
-        return Err(Error::usage("Input exceeds 16 MiB"));
+    bounded_json(s, LIMIT)
+}
+pub(crate) fn bounded_json(s: &str, limit: usize) -> Result<Value> {
+    if s.len() > limit {
+        return Err(Error::usage("JSON input exceeds its byte limit"));
     }
     // Validate key uniqueness first, then deserialize numbers through serde_json's
     // arbitrary-precision Value path. Its private numeric visitor representation

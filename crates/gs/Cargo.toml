@@ -27,6 +27,8 @@ comfy-table = { version = "7.2", default-features = false }
 httpdate = "1"
 percent-encoding = "2"
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake", "rustls-tls-native-roots"] }
+ring = { version = "0.17", default-features = false, features = ["std"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
