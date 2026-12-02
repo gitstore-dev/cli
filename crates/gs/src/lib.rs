@@ -24,6 +24,7 @@ pub mod runtime_credentials;
 pub mod scoped_authoring;
 pub mod seed;
 pub mod seed_bundle;
+pub mod seed_source;
 pub mod watch;
 pub mod watch_checkpoint;
 use cli::*;

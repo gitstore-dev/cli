@@ -127,7 +127,7 @@ fn save(directory: &Path, receipt: &Receipt) -> Result<()> {
         .sync_all()
         .map_err(|_| Error::usage("Cannot sync seed state"))
 }
-fn lock(directory: &Path) -> Result<File> {
+pub(crate) fn lock(directory: &Path) -> Result<File> {
     crate::daemon_start::directory(directory).map_err(|_| {
         Error::usage("Seed state directory must be absolute, private, owned and free of symlinks")
     })?;
@@ -385,11 +385,15 @@ fn plan_commits(
             .map_err(|_| conflict("Missing seed parent object"))?;
         let parents: Vec<_> = parent_commit.iter().collect();
         let message = format!(
-            "feat(seed): import Shopify categories 0.1.0 {} ({}/{})\n\nGitStore-Seed: {}\n",
+            "feat(seed): import Shopify categories {} {} ({}/{})\n\nGitStore-Seed: {}\n",
+            package.version,
             package.selection,
             i + 1,
             receipt.batches.len(),
-            package.manifest_digest
+            package
+                .manifest_digest
+                .as_deref()
+                .unwrap_or(&package.archive_digest)
         );
         let commit = g(repo.commit(None, &signature, &signature, &message, &tree, &parents))?;
         commits.push(commit.to_string());
@@ -473,7 +477,7 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
             && target["metadata"]["name"] == repository,
         "target repository is unavailable or mismatched",
     )?;
-    let package = bundle::acquire(&args.selection, args.archive.as_deref(), end)?;
+    let package = crate::seed_source::acquire(args, end)?;
     let batches = batches(&package, args.batch_size as usize, args.batch_bytes as u64)?;
     let scope = json!({"endpoint":effective.context.endpoint,"gitURL":url,"namespace":namespace,"repository":repository,"repositoryID":target["id"],"repositoryUID":target["metadata"]["uid"],"ref":branch,
         "profile":effective.context.contract_profile,"account":effective.context.account,"issuer":effective.context.accounts[&effective.context.account].issuer,
@@ -582,7 +586,7 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
             "Namespace contains categories not owned by this seed prefix; use an empty namespace",
         ));
     }
-    let summary = json!({"selection":package.selection,"datasetVersion":"0.1.0","manifestDigest":package.manifest_digest,"archiveDigest":package.archive_digest,
+    let summary = json!({"selection":package.selection,"datasetVersion":package.version,"manifestDigest":package.manifest_digest,"archiveDigest":package.archive_digest,"requirements":package.requirements,
         "target":scope,"resources":package.records.len(),"batches":batches,"acceptedBatches":accepted,"admission":"unverified","readiness":"unverified","materialization":"unobserved","writeAuthorization":"enforced-on-push"});
     if args.dry_run {
         let mut value = summary;

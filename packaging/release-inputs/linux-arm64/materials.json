@@ -5147,5 +5147,22 @@
         "sha256": "42a35170233e83e18856792e748de4c1ce4a63b2afce9a370c89ef3fe23f9f2d"
       }
     ]
+  },
+  {
+    "path": "sources/rust/sha2-0.11.3.crate",
+    "url": "https://static.crates.io/crates/sha2/sha2-0.11.3.crate",
+    "sha256": "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c",
+    "files": [
+      {
+        "member": "sha2-0.11.3/LICENSE-APACHE",
+        "path": "licenses/sha2@0.11.3/LICENSE-APACHE",
+        "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+      },
+      {
+        "member": "sha2-0.11.3/LICENSE-MIT",
+        "path": "licenses/sha2@0.11.3/LICENSE-MIT",
+        "sha256": "831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25"
+      }
+    ]
   }
 ]

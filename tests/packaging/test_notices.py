@@ -11,6 +11,22 @@ import notices
 
 
 class NoticeTests(unittest.TestCase):
+    def test_oci_client_git_pin_has_complete_source_bound_notices_on_every_platform(self):
+        root = Path(__file__).resolve().parents[2]
+        package = next(p for p in tomllib.loads((root / 'Cargo.lock').read_text())['package'] if p['name'] == 'oci-client')
+        revision = package['source'].rsplit('#', 1)[1]
+        self.assertRegex(revision, r'\A[0-9a-f]{40}\Z')
+        for platform in ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64']:
+            inputs = root / 'packaging/release-inputs' / platform
+            manifest = json.loads((inputs / 'notices.json').read_text())
+            notice, = [c for c in manifest['components'] if c['id'] == 'oci-client@' + package['version']]
+            self.assertEqual(notice['cargoSource'], package['source'])
+            self.assertEqual(notice['source'], 'https://codeload.github.com/oras-project/rust-oci-client/tar.gz/' + revision)
+            material, = [m for m in json.loads((inputs / 'materials.json').read_text()) if m['path'] == notice['sourceArchive']['path']]
+            self.assertEqual(material['sha256'], notice['sourceArchive']['sha256'])
+            self.assertTrue(notice['licenses'])
+            self.assertEqual(notice['licenses'], [{'path': f['path'], 'sha256': f['sha256']} for f in material['files']])
+
     def test_cli_dependencies_have_source_bound_notices_for_each_release_platform(self):
         root = Path(__file__).resolve().parents[2]
         lock = tomllib.loads((root / 'Cargo.lock').read_text())
