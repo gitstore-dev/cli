@@ -60,6 +60,8 @@ pub enum Format {
 }
 #[derive(Subcommand)]
 pub enum Command {
+    /// Import the verified v0.1.0 category dataset through bounded Git pushes.
+    Seed(SeedArgs),
     /// Generate a shell completion script without accessing configuration.
     Completion {
         #[arg(value_enum)]
@@ -334,6 +336,29 @@ pub struct CreateArgs {
     #[arg(short='f',required=true,action=clap::ArgAction::Append)]
     pub files: Vec<String>,
 }
+#[derive(Args)]
+pub struct SeedArgs {
+    #[arg(long, default_value="starter", value_parser=["starter", "full"])]
+    pub selection: String,
+    /// Use a downloaded v0.1.0 archive instead of accessing GitHub Releases.
+    #[arg(long)]
+    pub archive: Option<PathBuf>,
+    /// Absolute private directory retaining the receipt and owned Git objects.
+    #[arg(long, required_unless_present = "dry_run")]
+    pub state_dir: Option<PathBuf>,
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long, requires = "state_dir", conflicts_with = "dry_run")]
+    pub resume: bool,
+    #[arg(long)]
+    pub author_name: String,
+    #[arg(long)]
+    pub author_email: String,
+    #[arg(long, default_value_t=100, value_parser=clap::value_parser!(u16).range(1..=500))]
+    pub batch_size: u16,
+    #[arg(long, default_value_t=4194304, value_parser=clap::value_parser!(u32).range(1048576..=8388608))]
+    pub batch_bytes: u32,
+}
 #[derive(Subcommand)]
 pub enum RepositoryCommand {
     Clone {
@@ -379,6 +404,8 @@ impl Cli {
         self.timeout.unwrap_or(
             if crate::deployment::is_local(&self.command) && self.wait.is_some() {
                 Duration::from_secs(60)
+            } else if matches!(self.command, Command::Seed(_)) {
+                Duration::from_secs(300)
             } else {
                 Duration::from_secs(30)
             },
@@ -402,7 +429,9 @@ impl Cli {
         if crate::deployment::is_local(&self.command) {
             return crate::deployment::preflight(self);
         }
-        if self.wait.is_some() {
+        if self.wait.is_some()
+            && !(matches!(self.command, Command::Seed(_)) && self.wait.as_deref() == Some("none"))
+        {
             return Err(Error::unsupported("DEP-004"));
         }
         for s in [

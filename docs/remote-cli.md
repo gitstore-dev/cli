@@ -4,6 +4,10 @@
 against its public GraphQL and Git endpoints. A local daemon, runtime download,
 browser login and separately installed Git executable are not required.
 
+For canonical demo categories, see [resumable seeding](seed.md). Starter is the
+default and full is explicit. Seeding owns its import commits and workspace;
+ordinary repository sync retains its no-commit/no-rewrite contract.
+
 ## Inspect resources
 
 ```sh

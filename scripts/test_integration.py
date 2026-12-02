@@ -21,7 +21,10 @@ IMAGES = [f'ghcr.io/gitstore-dev/{name}:latest' for name in
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--alpha9', action='store_true', help='require pinned shipped alpha.9 image identities')
+    parser.add_argument('--seed', action='store_true', help='also qualify v0.1.0 starter seeding and resume against owned latest images')
     args = parser.parse_args()
+    if args.seed and args.alpha9:
+        parser.error('--seed requires the namespace-inference alpha.12 contract, not alpha.9')
     pinned = json.loads((FIXTURE / 'alpha9-images.json').read_text()) if args.alpha9 else None
     with tempfile.TemporaryDirectory(prefix='gs-images-') as directory:
         state = Path(directory)
@@ -195,6 +198,9 @@ credential_file = {json.dumps(str(state / 'git-credential.json'))}
             ]
             if pinned:
                 suites.append(('Alpha.9 capabilities', [sys.executable, 'scripts/test_alpha9_commands.py']))
+            if args.seed:
+                suites.append(('Seed and resume', ['cargo', 'test', '--locked', '-p', 'gs', '--test', 'seed_images', '--',
+                                                  '--ignored', '--nocapture', '--test-threads=1']))
             for name, command in suites:
                 print(f'Running {name}', flush=True)
                 try:

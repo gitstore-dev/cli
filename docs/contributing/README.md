@@ -22,6 +22,8 @@ the linked architecture/contract references.
 ## Validation records
 
 [Remote CLI](validation/remote-cli.md) records scoped implementation checks.
+[Seed](validation/seed.md) records fixed-release acquisition, interrupted imports,
+dependency notices and executable size evidence.
 [Local runtime](validation/local-runtime.md) indexes durable source acceptance,
 material failures and requirement traceability. Release qualification binds
 published support to exact source/artifact hashes and host receipts. Historical

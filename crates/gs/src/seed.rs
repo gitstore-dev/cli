@@ -1,0 +1,988 @@
+//! Resumable, submission-only import using an owned repository and public reads.
+use crate::{
+    cli::{Cli, SeedArgs},
+    config::{self, Effective},
+    credentials,
+    error::{Error, Result},
+    git, graphql, input,
+    seed_bundle::{self as bundle, Package, check, deadline},
+};
+use fs2::FileExt;
+use git2::{IndexEntry, IndexTime, Oid, Repository, Signature, Time};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io::Write,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+fn local<T>(result: std::io::Result<T>) -> Result<T> {
+    result.map_err(|_| Error::usage("Cannot access private seed state"))
+}
+fn g<T>(result: std::result::Result<T, git2::Error>) -> Result<T> {
+    result.map_err(|_| Error::remote("Seed Git object operation failed"))
+}
+fn conflict(message: &str) -> Error {
+    Error::new(5, "CONFLICT", message)
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Batch {
+    pub start: usize,
+    pub end: usize,
+    pub bytes: u64,
+}
+pub fn batches(package: &Package, count: usize, bytes: u64) -> Result<Vec<Batch>> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    let mut length = ["LICENSE", "LICENSE-SHOPIFY"]
+        .iter()
+        .try_fold(0u64, |total, path| {
+            Ok::<_, Error>(total + local(fs::metadata(package.root.path().join(path)))?.len())
+        })?;
+    let mut in_batch = BTreeSet::new();
+    for (i, record) in package.records.iter().enumerate() {
+        check(record.bytes <= bytes, "one category exceeds batch bound")?;
+        if i > start
+            && (i - start >= count
+                || length + record.bytes > bytes
+                || record.parent.as_ref().is_some_and(|p| in_batch.contains(p)))
+        {
+            result.push(Batch {
+                start,
+                end: i,
+                bytes: length,
+            });
+            start = i;
+            length = 0;
+            in_batch.clear();
+        }
+        in_batch.insert(record.name.clone());
+        length += record.bytes;
+        check(
+            length <= bytes,
+            "batch including notices exceeds byte bound",
+        )?;
+    }
+    result.push(Batch {
+        start,
+        end: package.records.len(),
+        bytes: length,
+    });
+    Ok(result)
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    version: u32,
+    scope: Value,
+    base: Option<String>,
+    timestamp: i64,
+    batches: Vec<Batch>,
+    commits: Vec<String>,
+    submitted: usize,
+    uids: BTreeMap<String, String>,
+}
+fn receipt_exists(directory: &Path) -> Result<bool> {
+    match fs::symlink_metadata(directory.join("receipt.json")) {
+        Ok(metadata) => {
+            check(
+                metadata.is_file() && !metadata.file_type().is_symlink() && metadata.nlink() == 1,
+                "receipt must be an ordinary single-link file",
+            )?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            for entry in local(fs::read_dir(directory))? {
+                if local(entry)?.file_name() != "lock" {
+                    return Err(conflict(
+                        "State directory has files without a seed receipt; preserve it and select a fresh empty directory",
+                    ));
+                }
+            }
+            Ok(false)
+        }
+        Err(_) => Err(Error::usage("Cannot inspect seed receipt")),
+    }
+}
+fn save(directory: &Path, receipt: &Receipt) -> Result<()> {
+    let mut file = local(tempfile::NamedTempFile::new_in(directory))?;
+    local(
+        file.write_all(
+            &serde_json::to_vec_pretty(receipt)
+                .map_err(|_| Error::usage("Cannot encode seed receipt"))?,
+        ),
+    )?;
+    local(file.as_file().sync_all())?;
+    file.persist(directory.join("receipt.json"))
+        .map_err(|_| Error::usage("Cannot persist seed receipt"))?;
+    local(File::open(directory))?
+        .sync_all()
+        .map_err(|_| Error::usage("Cannot sync seed state"))
+}
+fn lock(directory: &Path) -> Result<File> {
+    crate::daemon_start::directory(directory).map_err(|_| {
+        Error::usage("Seed state directory must be absolute, private, owned and free of symlinks")
+    })?;
+    let file = local(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(directory.join("lock")),
+    )?;
+    let metadata = local(file.metadata())?;
+    check(
+        metadata.is_file()
+            && metadata.nlink() == 1
+            && metadata.uid() == unsafe { libc::geteuid() }
+            && metadata.mode() & 0o777 == 0o600,
+        "unsafe seed lock file",
+    )?;
+    file.try_lock_exclusive()
+        .map_err(|_| conflict("Another seed process owns this state directory"))?;
+    Ok(file)
+}
+fn query(client: &graphql::Client, query: String, variables: Value) -> Result<Value> {
+    let reply = client.execute(&graphql::validate(
+        json!({"query":query,"variables":variables}),
+    )?)?;
+    if let Some(error) = reply.error {
+        return Err(error);
+    }
+    reply
+        .body
+        .get("data")
+        .filter(|v| v.is_object())
+        .cloned()
+        .ok_or_else(|| Error::remote("Seed preflight returned no data"))
+}
+fn namespace_names(
+    client: &graphql::Client,
+    namespace: &str,
+    end: Instant,
+) -> Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    let mut after = Value::Null;
+    let mut cursors = BTreeSet::new();
+    for _ in 0..=700 {
+        deadline(end)?;
+        let value = query(client, "query SeedNames($namespace:String!,$after:String){categories(namespace:$namespace,first:100,after:$after){edges{node{metadata{name}}} pageInfo{hasNextPage endCursor}}}".into(), json!({"namespace":namespace,"after":after}))?;
+        let connection = &value["categories"];
+        let edges = connection["edges"]
+            .as_array()
+            .ok_or_else(|| Error::remote("Missing category connection"))?;
+        check(edges.len() <= 100, "category page exceeds its bound")?;
+        for edge in edges {
+            let name = edge["node"]["metadata"]["name"]
+                .as_str()
+                .ok_or_else(|| Error::remote("Missing category name"))?;
+            check(
+                name.len() <= 253 && names.len() < 70_000,
+                "category name/count exceeds seed bounds",
+            )?;
+            if !names.insert(name.into()) {
+                return Err(conflict(
+                    "Category listing changed; retry with a stable target",
+                ));
+            }
+        }
+        if connection["pageInfo"]["hasNextPage"] == false {
+            return Ok(names);
+        }
+        let cursor = connection["pageInfo"]["endCursor"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::remote("Missing category page cursor"))?;
+        check(
+            cursors.insert(cursor.to_owned()),
+            "repeated category cursor",
+        )?;
+        after = json!(cursor);
+    }
+    Err(Error::unsupported(
+        "Seed namespace listing exceeds 70,000 category bound",
+    ))
+}
+/// Observe only this batch: public desired state is evidence, not a terminal report.
+fn observation_data(reply: graphql::Reply, count: usize) -> Result<Value> {
+    let pending = reply.body["errors"].as_array().is_some_and(|errors| {
+        !errors.is_empty()
+            && errors.iter().all(|error| {
+                let path = error["path"].as_array();
+                error["extensions"]["code"] == "NOT_FOUND"
+                    && path.is_some_and(|path| {
+                        path.len() == 1
+                            && path[0].as_str().is_some_and(|alias| {
+                                alias
+                                    .strip_prefix('r')
+                                    .and_then(|n| n.parse::<usize>().ok())
+                                    .is_some_and(|i| i < count && alias == format!("r{i}"))
+                            })
+                    })
+            })
+    });
+    if let Some(error) = reply.error
+        && !(pending && error.code == "NOT_FOUND")
+    {
+        return Err(error);
+    }
+    match reply.body.get("data") {
+        Some(value) if value.is_object() => Ok(value.clone()),
+        _ if pending => Ok(json!({})),
+        _ => Err(Error::remote("Seed observation returned no data")),
+    }
+}
+fn observe(
+    client: &graphql::Client,
+    namespace: &str,
+    package: &Package,
+    batch: &Batch,
+    revision: &str,
+    uids: &mut BTreeMap<String, String>,
+    end: Instant,
+) -> Result<()> {
+    for records in package.records[batch.start..batch.end].chunks(10) {
+        let mut variables = json!({"namespace":namespace});
+        let mut params = String::new();
+        let mut fields = String::new();
+        for (i, record) in records.iter().enumerate() {
+            params.push_str(&format!(",$n{i}:String!"));
+            variables[format!("n{i}")] = json!(record.name);
+            fields.push_str(&"rINDEX:category(by:{namespacePath:{namespace:$namespace,name:$nINDEX}}){metadata{name namespace uid revision} spec{title parentRef{name}} body}".replace("INDEX",&i.to_string()));
+        }
+        loop {
+            deadline(end)?;
+            let reply=client.execute(&graphql::validate(json!({
+                "query":format!("query SeedObserve($namespace:String!{params}){{{fields}}}"),"variables":variables
+            }))?)?;
+            let value = observation_data(reply, records.len())?;
+            let mut pending = false;
+            let mut observed = Vec::new();
+            for (i, record) in records.iter().enumerate() {
+                let resource = &value[format!("r{i}")];
+                if resource.is_null() {
+                    pending = true;
+                    continue;
+                }
+                let text = local(fs::read_to_string(package.root.path().join(&record.path)))?;
+                let (_, body) = bundle::document(&text)?;
+                let uid = resource["metadata"]["uid"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| Error::remote("Missing observed seed UID"))?;
+                let differences = [
+                    (
+                        "source revision",
+                        resource["metadata"]["revision"] != revision,
+                    ),
+                    ("name", resource["metadata"]["name"] != record.name),
+                    ("namespace", resource["metadata"]["namespace"] != namespace),
+                    ("title", resource["spec"]["title"] != record.title),
+                    (
+                        "parent",
+                        resource["spec"]["parentRef"]["name"] != json!(record.parent),
+                    ),
+                    ("body", resource["body"] != body),
+                    ("UID", uids.get(&record.name).is_some_and(|old| old != uid)),
+                ]
+                .into_iter()
+                .filter_map(|(field, differs)| differs.then_some(field))
+                .collect::<Vec<_>>();
+                if !differences.is_empty() {
+                    return Err(conflict(&format!(
+                        "Seed category {} differs in {}; do not overwrite or adopt it",
+                        record.name,
+                        differences.join(", ")
+                    )));
+                }
+                observed.push((record.name.clone(), uid.to_owned()));
+            }
+            if !pending {
+                uids.extend(observed);
+                break;
+            }
+            if end.saturating_duration_since(Instant::now()) <= Duration::from_secs(1) {
+                return Err(Error::unsupported(
+                    "Seed resource materialization unavailable: admission may be pending or datastore state lost. Public AdmissionReports/replay are not implemented (#501/#603); retain this receipt and recover the installation or select a fresh target",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    Ok(())
+}
+fn add(index: &mut git2::Index, repo: &Repository, package: &Package, path: &str) -> Result<()> {
+    let content = local(fs::read(package.root.path().join(path)))?;
+    let id = g(repo.blob(&content))?;
+    g(index.add(&IndexEntry {
+        ctime: IndexTime::new(0, 0),
+        mtime: IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode: 0o100644,
+        uid: 0,
+        gid: 0,
+        file_size: content.len() as u32,
+        id,
+        flags: 0,
+        flags_extended: 0,
+        path: Path::new(path).as_os_str().as_bytes().to_vec(),
+    }))
+}
+fn plan_commits(
+    repo: &Repository,
+    package: &Package,
+    args: &SeedArgs,
+    receipt: &mut Receipt,
+    end: Instant,
+) -> Result<()> {
+    let mut index = g(git2::Index::new())?;
+    let mut parent = receipt
+        .base
+        .as_deref()
+        .map(Oid::from_str)
+        .transpose()
+        .map_err(|_| conflict("Invalid seed base revision"))?;
+    if let Some(id) = parent {
+        let commit = g(repo.find_commit(id))?;
+        check(
+            g(commit.tree())?.is_empty(),
+            "initial seed branch is nonempty",
+        )?;
+    }
+    let signature = g(Signature::new(
+        &args.author_name,
+        &args.author_email,
+        &Time::new(receipt.timestamp, 0),
+    ))?;
+    let mut commits = Vec::new();
+    for (i, batch) in receipt.batches.iter().enumerate() {
+        deadline(end)?;
+        if i == 0 {
+            for notice in ["LICENSE", "LICENSE-SHOPIFY"] {
+                add(&mut index, repo, package, notice)?;
+            }
+        }
+        for record in &package.records[batch.start..batch.end] {
+            add(&mut index, repo, package, &record.path)?;
+        }
+        let id = g(index.write_tree_to(repo))?;
+        let tree = g(repo.find_tree(id))?;
+        let parent_commit = parent
+            .map(|id| repo.find_commit(id))
+            .transpose()
+            .map_err(|_| conflict("Missing seed parent object"))?;
+        let parents: Vec<_> = parent_commit.iter().collect();
+        let message = format!(
+            "feat(seed): import Shopify categories 0.1.0 {} ({}/{})\n\nGitStore-Seed: {}\n",
+            package.selection,
+            i + 1,
+            receipt.batches.len(),
+            package.manifest_digest
+        );
+        let commit = g(repo.commit(None, &signature, &signature, &message, &tree, &parents))?;
+        commits.push(commit.to_string());
+        parent = Some(commit);
+    }
+    check(
+        receipt.commits.is_empty() || receipt.commits == commits,
+        "saved seed commit plan differs",
+    )?;
+    receipt.commits = commits;
+    Ok(())
+}
+fn prefix(receipt: &Receipt, remote: Option<Oid>) -> Result<usize> {
+    let remote = remote.map(|id| id.to_string());
+    let prefix = if remote == receipt.base {
+        0
+    } else {
+        receipt.commits.iter().position(|id|Some(id)==remote.as_ref()).map(|i|i+1)
+            .ok_or_else(|| conflict("Remote ref no longer matches the planned seed prefix; foreign edits require explicit recovery"))?
+    };
+    if prefix < receipt.submitted {
+        return Err(conflict(
+            "Remote seed branch was rewound; refusing to resubmit accepted work",
+        ));
+    }
+    Ok(prefix)
+}
+pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Value> {
+    if !config::alpha12_or_later(effective.context.contract_profile.as_deref()) {
+        return Err(Error::unsupported(
+            "Seed requires the explicitly verified alpha.12 target contract, including repository-scoped namespace inference",
+        ));
+    }
+    for value in [&args.author_name, &args.author_email] {
+        if value.trim().is_empty()
+            || value.contains(['\n', '\r', '\0', '<', '>'])
+            || value.len() > 254
+        {
+            return Err(Error::usage(
+                "Supply an explicit valid seed Git author/committer identity",
+            ));
+        }
+    }
+    if !args.author_email.contains('@') {
+        return Err(Error::usage("Seed author email must contain @"));
+    }
+    Signature::new(&args.author_name, &args.author_email, &Time::new(0, 0))
+        .map_err(|_| Error::usage("Invalid seed Git author/committer identity"))?;
+    let namespace = effective.namespace()?;
+    let repository = effective
+        .context
+        .repository
+        .as_deref()
+        .ok_or_else(|| Error::usage("Select the seed --repository"))?;
+    let url = git::repository_url(effective, repository)?;
+    let branch = effective
+        .context
+        .git_ref
+        .as_deref()
+        .ok_or_else(|| Error::usage("Select the seed --ref explicitly"))?;
+    let branch = if branch.starts_with("refs/") {
+        branch.to_owned()
+    } else {
+        format!("refs/heads/{branch}")
+    };
+    check(
+        branch.starts_with("refs/heads/") && git2::Reference::is_valid_name(&branch),
+        "seed ref must be a branch",
+    )?;
+    let end = Instant::now() + cli.timeout();
+    let client = graphql::Client::for_seed(
+        &effective.context.endpoint,
+        credentials::token(cli, effective)?,
+        cli.timeout(),
+    )?;
+    let target = query(&client,"query SeedRepository($by:RepositoryBy!){repository(by:$by){id metadata{name namespace uid}}}".into(),json!({"by":{"namespacePath":{"namespace":namespace,"name":repository}}}))?;
+    let target = &target["repository"];
+    check(
+        target["id"].as_str().is_some()
+            && target["metadata"]["namespace"] == namespace
+            && target["metadata"]["name"] == repository,
+        "target repository is unavailable or mismatched",
+    )?;
+    let package = bundle::acquire(&args.selection, args.archive.as_deref(), end)?;
+    let batches = batches(&package, args.batch_size as usize, args.batch_bytes as u64)?;
+    let scope = json!({"endpoint":effective.context.endpoint,"gitURL":url,"namespace":namespace,"repository":repository,"repositoryID":target["id"],"repositoryUID":target["metadata"]["uid"],"ref":branch,
+        "profile":effective.context.contract_profile,"account":effective.context.account,"issuer":effective.context.accounts[&effective.context.account].issuer,
+        "gitIdentity":effective.context.git_auth.as_ref().map(|a|json!({"mechanism":a.mechanism,"account":a.account,"issuer":a.issuer})),
+        "authorName":args.author_name,"authorEmail":args.author_email,"selection":package.selection,"archiveDigest":package.archive_digest,"manifestDigest":package.manifest_digest,
+        "batchSize":args.batch_size,"batchBytes":args.batch_bytes});
+    let scratch = bundle::temporary()?;
+    let requested = if args.dry_run {
+        scratch.path()
+    } else {
+        args.state_dir
+            .as_deref()
+            .ok_or_else(|| Error::usage("Select --state-dir"))?
+    };
+    check(
+        requested.is_absolute(),
+        "seed state directory must be absolute",
+    )?;
+    let parent = requested
+        .parent()
+        .ok_or_else(|| Error::usage("Invalid seed state directory"))?;
+    let directory = local(parent.canonicalize())?.join(
+        requested
+            .file_name()
+            .ok_or_else(|| Error::usage("Invalid seed state directory"))?,
+    );
+    let _lock = lock(&directory)?;
+    let path = directory.join("receipt.json");
+    let existing_receipt = receipt_exists(&directory)?;
+    let mut receipt: Receipt = if existing_receipt {
+        if !args.resume {
+            return Err(conflict(
+                "Seed receipt already exists; use --resume with identical inputs",
+            ));
+        }
+        let record: Receipt = serde_json::from_value(input::json(&input::protected(&path)?)?)
+            .map_err(|_| conflict("Invalid seed receipt"))?;
+        check(
+            record.version == 1 && record.scope == scope && record.batches == batches,
+            "resume target/artifact/author/plan changed",
+        )?;
+        record
+    } else {
+        if args.resume {
+            return Err(Error::usage("No seed receipt to resume"));
+        }
+        Receipt {
+            version: 1,
+            scope: scope.clone(),
+            base: None,
+            timestamp: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| Error::usage("Invalid clock"))?
+                .as_secs() as i64,
+            batches: batches.clone(),
+            commits: Vec::new(),
+            submitted: 0,
+            uids: BTreeMap::new(),
+        }
+    };
+    let git_path = directory.join("repository.git");
+    if git_path.exists() {
+        let metadata = local(fs::symlink_metadata(&git_path))?;
+        check(
+            metadata.is_dir() && !metadata.file_type().is_symlink(),
+            "unsafe seed repository",
+        )?;
+    }
+    let mut init = git2::RepositoryInitOptions::new();
+    init.bare(true).external_template(false);
+    let repo = g(Repository::init_opts(&git_path, &init))?;
+    let mut remote = git::seed::fetch(
+        &repo,
+        effective,
+        &url,
+        &branch,
+        end.saturating_duration_since(Instant::now()),
+    )?;
+    if !existing_receipt {
+        if let Some(id) = remote {
+            check(
+                g(g(repo.find_commit(id))?.tree())?.is_empty(),
+                "initial seed target branch is nonempty",
+            )?;
+        }
+        receipt.base = remote.map(|id| id.to_string());
+    }
+    let accepted = if receipt.commits.is_empty() {
+        0
+    } else {
+        prefix(&receipt, remote)?
+    };
+    let allowed: BTreeSet<_> = package
+        .records
+        .iter()
+        .take(if accepted == 0 {
+            0
+        } else {
+            receipt.batches[accepted - 1].end
+        })
+        .map(|r| r.name.clone())
+        .collect();
+    let names = namespace_names(&client, namespace, end)?;
+    if !names.is_subset(&allowed) {
+        return Err(conflict(
+            "Namespace contains categories not owned by this seed prefix; use an empty namespace",
+        ));
+    }
+    let summary = json!({"selection":package.selection,"datasetVersion":"0.1.0","manifestDigest":package.manifest_digest,"archiveDigest":package.archive_digest,
+        "target":scope,"resources":package.records.len(),"batches":batches,"acceptedBatches":accepted,"admission":"unverified","readiness":"unverified","materialization":"unobserved","writeAuthorization":"enforced-on-push"});
+    if args.dry_run {
+        let mut value = summary;
+        value["submission"] = json!("not-submitted");
+        value["dryRun"] = json!(true);
+        value["conflicts"] = json!([]);
+        return Ok(value);
+    }
+    plan_commits(&repo, &package, args, &mut receipt, end)?;
+    receipt.submitted = accepted;
+    save(&directory, &receipt)?; // Every planned SHA is durable before the first push.
+    let result = (|| {
+        for i in 0..receipt.batches.len() {
+            deadline(end)?;
+            let commit = Oid::from_str(&receipt.commits[i])
+                .map_err(|_| conflict("Invalid saved seed revision"))?;
+            if i >= accepted {
+                let actual = git::seed::fetch(
+                    &repo,
+                    effective,
+                    &url,
+                    &branch,
+                    end.saturating_duration_since(Instant::now()),
+                )?;
+                if actual != remote {
+                    return Err(conflict("Remote seed branch changed before push"));
+                }
+                eprintln!(
+                    "seed: submitting batch {}/{} ({} resources)",
+                    i + 1,
+                    receipt.batches.len(),
+                    receipt.batches[i].end - receipt.batches[i].start
+                );
+                git::seed::push(
+                    &repo,
+                    effective,
+                    &url,
+                    &branch,
+                    remote,
+                    commit,
+                    end.saturating_duration_since(Instant::now()),
+                )?;
+                remote = Some(commit);
+                receipt.submitted = i + 1;
+                save(&directory, &receipt)?;
+            }
+            observe(
+                &client,
+                namespace,
+                &package,
+                &receipt.batches[i],
+                &format!(
+                    "{}@sha1:{}",
+                    branch
+                        .strip_prefix("refs/heads/")
+                        .expect("validated branch"),
+                    receipt.commits[i]
+                ),
+                &mut receipt.uids,
+                end,
+            )?;
+            save(&directory, &receipt)?;
+        }
+        let final_head = git::seed::fetch(
+            &repo,
+            effective,
+            &url,
+            &branch,
+            end.saturating_duration_since(Instant::now()),
+        )?;
+        if final_head != remote {
+            return Err(conflict(
+                "Remote seed branch changed during final observation",
+            ));
+        }
+        let mut value = summary;
+        value["submission"] = json!("accepted");
+        value["materialization"] = json!("observed");
+        value["revision"] = json!(remote.map(|id| id.to_string()));
+        value["acceptedBatches"] = json!(receipt.batches.len());
+        value["newPushes"] = json!(receipt.batches.len() - accepted);
+        value["receipt"] = json!(path);
+        Ok(value)
+    })();
+    result.map_err(|mut error: Error| {
+        if error.revision.is_none() {
+            error.revision = remote.map(|id| id.to_string());
+        }
+        if error.submission.is_none() && error.revision.is_some() {
+            error.submission = Some("partial-or-unobserved".into());
+        }
+        error
+            .message
+            .push_str("; retain the seed state directory and resume with identical arguments");
+        error
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    fn args() -> SeedArgs {
+        let cli = Cli::parse_from([
+            "gs",
+            "seed",
+            "--dry-run",
+            "--author-name",
+            "Operator",
+            "--author-email",
+            "operator@example.test",
+        ]);
+        let crate::cli::Command::Seed(args) = cli.command else {
+            panic!()
+        };
+        args
+    }
+    fn receipt(package: &Package) -> Receipt {
+        Receipt {
+            version: 1,
+            scope: json!({"artifact":package.manifest_digest}),
+            base: None,
+            timestamp: 1000,
+            batches: batches(package, 1, 1048576).unwrap(),
+            commits: vec![],
+            submitted: 0,
+            uids: BTreeMap::new(),
+        }
+    }
+    #[test]
+    fn deterministic_plan_parent_batches_and_lost_reply_prefix() {
+        let package = bundle::tests::fixture();
+        let temp = tempfile::tempdir().unwrap();
+        let repo = Repository::init_bare(temp.path()).unwrap();
+        let mut saved = receipt(&package);
+        plan_commits(
+            &repo,
+            &package,
+            &args(),
+            &mut saved,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(saved.commits.len(), 3);
+        let first = repo
+            .find_commit(Oid::from_str(&saved.commits[0]).unwrap())
+            .unwrap();
+        assert_eq!(first.parent_count(), 0);
+        assert!(
+            first
+                .tree()
+                .unwrap()
+                .get_path(Path::new("categories/gc/gc.md"))
+                .is_ok()
+        );
+        assert!(
+            first
+                .tree()
+                .unwrap()
+                .get_path(Path::new("categories/gc/gc-1.md"))
+                .is_err()
+        );
+        let second = repo
+            .find_commit(Oid::from_str(&saved.commits[1]).unwrap())
+            .unwrap();
+        assert_eq!(second.parent_id(0).unwrap(), first.id());
+        let planned = saved.commits.clone();
+        plan_commits(
+            &repo,
+            &package,
+            &args(),
+            &mut saved,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(saved.commits, planned);
+        // Receipt still says zero: response was lost after the server accepted batch 2.
+        assert_eq!(prefix(&saved, Some(second.id())).unwrap(), 2);
+        saved.submitted = 2;
+        assert!(prefix(&saved, Some(first.id())).is_err());
+        assert!(prefix(&saved, None).is_err());
+        assert!(prefix(&saved, Some(Oid::from_bytes(&[7; 20]).unwrap())).is_err());
+        saved.commits[0] = "0".repeat(40);
+        assert!(
+            plan_commits(
+                &repo,
+                &package,
+                &args(),
+                &mut saved,
+                Instant::now() + Duration::from_secs(5)
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn dry_run_staging_satisfies_private_state_policy() {
+        let scratch = bundle::temporary().unwrap();
+        let path = scratch.path().canonicalize().unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o700);
+        assert!(lock(&path).is_ok());
+    }
+    #[test]
+    fn private_state_lock_and_atomic_receipt_roundtrip() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap().join("seed");
+        let held = lock(&dir).unwrap();
+        assert!(lock(&dir).is_err());
+        let package = bundle::tests::fixture();
+        let saved = receipt(&package);
+        save(&dir, &saved).unwrap();
+        let parsed: Receipt =
+            serde_json::from_str(&input::protected(&dir.join("receipt.json")).unwrap()).unwrap();
+        assert_eq!(parsed.scope, saved.scope);
+        assert_eq!(
+            fs::metadata(dir.join("receipt.json")).unwrap().mode() & 0o777,
+            0o600
+        );
+        drop(held);
+        assert!(lock(&dir).is_ok());
+        fs::remove_file(dir.join("lock")).unwrap();
+        std::os::unix::fs::symlink(dir.join("receipt.json"), dir.join("lock")).unwrap();
+        assert!(lock(&dir).is_err());
+    }
+    #[test]
+    fn unrelated_state_files_and_linked_receipts_are_preserved_and_rejected() {
+        let root = bundle::temporary().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let _held = lock(&path).unwrap();
+        assert!(!receipt_exists(&path).unwrap());
+        fs::write(path.join("keep"), "unrelated").unwrap();
+        assert!(receipt_exists(&path).is_err());
+        assert_eq!(fs::read_to_string(path.join("keep")).unwrap(), "unrelated");
+        fs::remove_file(path.join("keep")).unwrap();
+        save(&path, &receipt(&bundle::tests::fixture())).unwrap();
+        assert!(receipt_exists(&path).unwrap());
+        fs::hard_link(path.join("receipt.json"), path.join("linked")).unwrap();
+        assert!(receipt_exists(&path).is_err());
+    }
+    #[test]
+    fn batch_boundaries_bound_documents_and_bytes() {
+        let package = bundle::tests::fixture();
+        let plan = batches(&package, 2, 1048576).unwrap();
+        assert_eq!((plan[0].start, plan[0].end), (0, 1));
+        assert_eq!((plan[1].start, plan[1].end), (1, 3));
+        let bytes = package.records[0].bytes;
+        assert!(batches(&package, 2, bytes - 1).is_err());
+        assert!(
+            plan.iter()
+                .all(|b| b.end - b.start <= 2 && b.bytes <= 1048576)
+        );
+    }
+    #[test]
+    fn seed_reads_retry_throttling_but_mutations_are_never_retried() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/graphql", server.server_addr());
+        let handle = std::thread::spawn(move || {
+            for i in 0..5 {
+                let request = server.recv().unwrap();
+                let mut response = tiny_http::Response::from_string(if i == 3 {
+                    r#"{"data":{"ok":true}}"#
+                } else {
+                    "{}"
+                })
+                .with_status_code(if i == 3 { 200 } else { 429 });
+                response.add_header(tiny_http::Header::from_bytes("Retry-After", "0").unwrap());
+                request.respond(response).unwrap();
+            }
+        });
+        let client = graphql::Client::for_seed(
+            &endpoint,
+            credentials::Secret::new("synthetic".into()).unwrap(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let read = graphql::validate(json!({"query":"query{ok}"})).unwrap();
+        assert_eq!(client.execute(&read).unwrap().body["data"]["ok"], true);
+        let mutation = graphql::validate(json!({"query":"mutation{write}"})).unwrap();
+        let failure = match client.execute(&mutation) {
+            Err(error) => error,
+            Ok(_) => panic!("mutation unexpectedly accepted"),
+        };
+        assert_eq!(failure.submission.as_deref(), Some("unknown"));
+        assert!(failure.message.contains("429"));
+        handle.join().unwrap();
+    }
+    #[test]
+    fn only_alias_scoped_structured_not_found_is_pending() {
+        let pending = json!({"data":{"r0":null},"errors":[{"path":["r0"],"extensions":{"code":"NOT_FOUND"}}]});
+        let error = Error::new(4, "NOT_FOUND", "missing");
+        assert!(
+            observation_data(
+                graphql::Reply {
+                    body: pending.clone(),
+                    error: Some(error.clone())
+                },
+                1
+            )
+            .is_ok()
+        );
+        for path in [json!(["r1"]), json!(["categories"]), json!(["r0", "body"])] {
+            let mut value = pending.clone();
+            value["errors"][0]["path"] = path;
+            assert!(
+                observation_data(
+                    graphql::Reply {
+                        body: value,
+                        error: Some(error.clone())
+                    },
+                    1
+                )
+                .is_err()
+            );
+        }
+        let mut forbidden = pending.clone();
+        forbidden["errors"][0]["extensions"]["code"] = json!("FORBIDDEN");
+        assert_eq!(
+            observation_data(
+                graphql::Reply {
+                    body: forbidden,
+                    error: Some(Error::auth("denied"))
+                },
+                1
+            )
+            .unwrap_err()
+            .exit,
+            3
+        );
+        assert_eq!(
+            observation_data(
+                graphql::Reply {
+                    body: pending,
+                    error: Some(Error::auth("denied"))
+                },
+                1
+            )
+            .unwrap_err()
+            .exit,
+            3
+        );
+    }
+    #[test]
+    fn observation_rejects_uid_change_and_missing_materialization() {
+        let package = bundle::tests::fixture();
+        let record = &package.records[0];
+        let (_, body) =
+            bundle::document(&fs::read_to_string(package.root.path().join(&record.path)).unwrap())
+                .map(|(f, b)| (f, b.to_owned()))
+                .unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/graphql", server.server_addr());
+        let name = record.name.clone();
+        let title = record.title.clone();
+        let handle = std::thread::spawn(move || {
+            for i in 0..2 {
+                let request = server.recv().unwrap();
+                let value = if i == 0 {
+                    json!({"metadata":{"name":name,"namespace":"shop","uid":"new-uid","revision":"revision"},"spec":{"title":title,"parentRef":null},"body":body})
+                } else {
+                    Value::Null
+                };
+                request
+                    .respond(tiny_http::Response::from_string(
+                        json!({"data":{"r0":value}}).to_string(),
+                    ))
+                    .unwrap();
+            }
+        });
+        let client = graphql::Client::anonymous(&endpoint, Duration::from_secs(5)).unwrap();
+        let batch = Batch {
+            start: 0,
+            end: 1,
+            bytes: record.bytes,
+        };
+        let mut uids = BTreeMap::from([(record.name.clone(), "original-uid".into())]);
+        assert_eq!(
+            observe(
+                &client,
+                "shop",
+                &package,
+                &batch,
+                "revision",
+                &mut uids,
+                Instant::now() + Duration::from_secs(5)
+            )
+            .unwrap_err()
+            .exit,
+            5
+        );
+        let error = observe(
+            &client,
+            "shop",
+            &package,
+            &batch,
+            "revision",
+            &mut uids,
+            Instant::now() + Duration::from_millis(900),
+        )
+        .unwrap_err();
+        assert_eq!(error.exit, 6);
+        assert!(error.message.contains("datastore state lost"));
+        handle.join().unwrap();
+    }
+}

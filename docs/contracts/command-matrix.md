@@ -55,6 +55,10 @@ not a verified release. Source evidence is the fixed committed snapshot in the i
 
 ## Per-operation records
 
+The approved `gs seed` increment is defined in [seed.md](seed.md): fixed v0.1.0
+acquisition, starter default, bounded Git submissions and a protected receipt.
+It does not close durable admission/report or readiness gates.
+
 For GATED rows, the exact owner/transport refinement is: CMD-058 GitStore catalogue
 API/GraphQL; CMD-059–CMD-060 GitStore storage/API with an advertised payload or list
 contract; CMD-061–CMD-072 GitStore API/extensibility with explicit discovered mappings;

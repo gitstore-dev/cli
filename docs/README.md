@@ -15,6 +15,7 @@ release while its update is reviewed. Direct packages are pinned to alpha.12.
 | Select a remote installation and supply credentials | [Configuration](configuration.md) |
 | Inspect resources, submit GraphQL, clone or sync a repository | [Remote commands](remote-cli.md) |
 | Observe typed future changes and resume a journal | [Typed watches](watch.md) |
+| Import v0.1.0 demo taxonomy with resumable Git batches | [Seed demo categories](seed.md) |
 | Start, inspect or stop a local deployment | [Local deployments](local-runtime.md) |
 | Configure local selection, credentials or offline images | [Local runtime configuration](local-runtime-configuration.md) |
 | Build, test or change the implementation | [Contributing](contributing/README.md) |

@@ -1,5 +1,7 @@
 #[path = "git_http.rs"]
 mod http;
+#[path = "seed_git.rs"]
+pub mod seed;
 // In-process Git operations. No Git executable or external credential helper is used.
 use crate::{
     cli::{Cli, RepositoryCommand},
