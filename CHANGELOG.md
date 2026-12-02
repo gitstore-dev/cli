@@ -13,6 +13,22 @@
 - Sync a first local commit to an empty remote branch, detecting concurrent
   branch creation without forcing the update.
 
+## [0.1.0-alpha.13](https://github.com/gitstore-dev/cli/compare/v0.1.0-alpha.12...v0.1.0-alpha.13) (2026-12-02)
+
+
+### Features
+
+* render kubectl-style CLI tables ([2e33a73](https://github.com/gitstore-dev/cli/commit/2e33a7347d7d7f8f08819a86fcb9344e827dc75f))
+* **seed:** fetch verified OCI artifacts with bounded offline caching ([5089def](https://github.com/gitstore-dev/cli/commit/5089def0413ebbe4534cf236582b7fee31ec99d6))
+* **seed:** import v0.1.0 datasets with resumable Git batches ([8cedf40](https://github.com/gitstore-dev/cli/commit/8cedf4028221de9e0b2202217a466eac6db403c1))
+
+
+### Bug Fixes
+
+* **ci:** restore release markers and refresh guide audit ([cf257d5](https://github.com/gitstore-dev/cli/commit/cf257d513fb038bc11810e631e7524b4bf507eb3))
+* **packaging:** refresh reviewed Ubuntu OpenSSL inputs ([f433047](https://github.com/gitstore-dev/cli/commit/f43304736e9d2a42535ac1008f157624c7ced95f))
+* restore release markers and dependency notices ([fe72c40](https://github.com/gitstore-dev/cli/commit/fe72c4003c533c078b6ec0a604c3ae156cb4a38b))
+
 ## [0.1.0-alpha.12](https://github.com/gitstore-dev/cli/compare/v0.1.0-alpha.11...v0.1.0-alpha.12) (2026-11-26)
 
 
