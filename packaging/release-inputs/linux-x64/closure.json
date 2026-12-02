@@ -100,24 +100,24 @@
     "sourceSha256": "68df46e1ca34983971acc5490a3eec493c6e88cdf4868acdcafba2831e910d78"
   },
   {
-    "name": "libssl@3.0.13-0ubuntu3.16",
+    "name": "libssl@3.0.13-0ubuntu3.17",
     "sha256": "8c64c9a98224daf8b5f0b58285adb8276e8037bdc5daa198b8e015fb54db6c40",
     "license": "Apache-2.0",
-    "source": "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/openssl_3.0.13-0ubuntu3.16.dsc",
+    "source": "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/openssl_3.0.13-0ubuntu3.17.dsc",
     "delivery": "static",
     "systemArchive": "libssl.a",
-    "sourceMaterial": "sources/distro/openssl/openssl_3.0.13-0ubuntu3.16.dsc",
-    "sourceSha256": "7d1e552a6f519836c352407e521bafdda7552ec6d1ba242968c35fc0e17f47b6"
+    "sourceMaterial": "sources/distro/openssl/openssl_3.0.13-0ubuntu3.17.dsc",
+    "sourceSha256": "8e4ee850c408b9e512892af62e3ed81b913593b95c45423f5d1bcefffca03176"
   },
   {
-    "name": "libcrypto@3.0.13-0ubuntu3.16",
-    "sha256": "9dffa9e77b1cb29b890e473cf9ee379818cb57a576c7ef476356cd4d5a433bcd",
+    "name": "libcrypto@3.0.13-0ubuntu3.17",
+    "sha256": "2a2ded7724ba5cd547a705d5b637b87dc0591fb1fa2c7e7d0dc322986c4758bb",
     "license": "Apache-2.0",
-    "source": "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/openssl_3.0.13-0ubuntu3.16.dsc",
+    "source": "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/openssl_3.0.13-0ubuntu3.17.dsc",
     "delivery": "static",
     "systemArchive": "libcrypto.a",
-    "sourceMaterial": "sources/distro/openssl/openssl_3.0.13-0ubuntu3.16.dsc",
-    "sourceSha256": "7d1e552a6f519836c352407e521bafdda7552ec6d1ba242968c35fc0e17f47b6"
+    "sourceMaterial": "sources/distro/openssl/openssl_3.0.13-0ubuntu3.17.dsc",
+    "sourceSha256": "8e4ee850c408b9e512892af62e3ed81b913593b95c45423f5d1bcefffca03176"
   },
   {
     "name": "libcrun@1.30.1",

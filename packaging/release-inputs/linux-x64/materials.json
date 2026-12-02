@@ -4945,21 +4945,21 @@
     "files": []
   },
   {
-    "path": "sources/distro/openssl/openssl_3.0.13-0ubuntu3.16.debian.tar.xz",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/openssl_3.0.13-0ubuntu3.16.debian.tar.xz",
-    "sha256": "77893129922c917792dd187c2853fb36ce1c98597c442b42d8190252959b7f6c",
+    "path": "sources/distro/openssl/openssl_3.0.13-0ubuntu3.17.debian.tar.xz",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/openssl_3.0.13-0ubuntu3.17.debian.tar.xz",
+    "sha256": "a9552b515911a7b27922548183937cb2c19e01495cb0a1dcbc9969a3868c8473",
     "files": [
       {
         "member": "debian/copyright",
-        "path": "licenses/distro-openssl@3.0.13-0ubuntu3.16/LICENSE-0.txt",
+        "path": "licenses/distro-openssl@3.0.13-0ubuntu3.17/LICENSE-0.txt",
         "sha256": "6a7da622fe0637a334d2a8fc470852d2ffb77d9a2b2f930f854e32a41ad6ef35"
       }
     ]
   },
   {
-    "path": "sources/distro/openssl/openssl_3.0.13-0ubuntu3.16.dsc",
-    "url": "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/openssl_3.0.13-0ubuntu3.16.dsc",
-    "sha256": "7d1e552a6f519836c352407e521bafdda7552ec6d1ba242968c35fc0e17f47b6",
+    "path": "sources/distro/openssl/openssl_3.0.13-0ubuntu3.17.dsc",
+    "url": "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/openssl_3.0.13-0ubuntu3.17.dsc",
+    "sha256": "8e4ee850c408b9e512892af62e3ed81b913593b95c45423f5d1bcefffca03176",
     "files": []
   },
   {
