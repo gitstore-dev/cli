@@ -39,26 +39,42 @@ has the membership required by the bundle. `Actor.groups` is profile data for
 the selected actor, not a Group catalog or proof of the caller's identity.
 `accessReview` with omitted groups resolves a selected actor's trusted profile;
 explicitly supplied groups are hypothetical. Neither proves Group subject
-resolution. The selected alpha.12 profile also does not qualify RBAC target
-support, and the CLI has no RBAC conflict/readback/receipt path. Creating a
-Role can activate existing unresolved RoleBindings, so Role-only packages also
-require target-aware conflict checks. No RBAC writes are attempted.
+resolution. The CLI has no RBAC conflict/readback/receipt path. Creating a
+Role can activate existing unresolved RoleBindings, so Role-only packages
+need more than a client-side conflict query: the mutation must atomically
+reject unresolved bindings that reference the Role. No RBAC writes are
+attempted.
 
-The minimum upstream prerequisite is a versioned target contract that exposes
-an authoritative Group-subject resolution result (trusted provider mapping,
-effective membership evidence and completeness/revision semantics), together
-with a released RBAC capability profile. Once those exist, the CLI can add
-resource-specific conflict checks and use the public Role/RoleBinding
-mutations, relying on their per-request authorization and re-reading after
-conflicts. A self-principal endpoint is not a substitute for Group resolution
-and is not required to claim that each mutation is server-authorized.
+The released alpha.12 public schema already exposes `roles`,
+`roleBindings`, `createRole` and `createRoleBinding` at immutable source
+revision
+[`66d9b3c13eacbed1b8487b8c4d6b0173b4cbcad2`](https://github.com/gitstore-dev/GitStore/blob/66d9b3c13eacbed1b8487b8c4d6b0173b4cbcad2/shared/schemas/admin/rbac.graphqls).
+The CLI need not add a generic RBAC capability profile to try those public
+operations; an unsupported-field or authorization error from a preflight query
+can fail before a mutation. That does not close the Role activation race:
+`createRole` does not accept a client-supplied policy revision or reject
+unresolved RoleBindings as part of its conditional write.
+
+The minimum upstream prerequisite is an authoritative Group-subject
+resolution result (trusted provider mapping, effective membership evidence and
+completeness/revision semantics), plus an atomic Role-create guard for
+unresolved bindings (or rejection of bindings whose Role does not yet exist).
+The CLI can then use the existing public mutations, rely on their per-request
+authorization, and re-read after conflicts. A self-principal endpoint or
+generic capability profile is not a substitute for these invariants.
+
+An operator-declared Group could only replace server resolution if the seed
+contract explicitly permits unverified operator attestations. The CLI would
+need an exact acknowledgement for every required Group, report
+`operator-attested-not-server-verified`, and warn that identity-provider
+mapping and membership are not checked. The current approved contract remains
+fail-closed; the CLI does not implement this override or enroll groups.
 At GitStore source revision
 [`3776562a35bca3c1a79ae18570d5c55ec8150b92`](https://github.com/gitstore-dev/GitStore/tree/3776562a35bca3c1a79ae18570d5c55ec8150b92),
-the public RBAC schema exposes Role and RoleBinding mutations, whose resolver
-authorizes each write against the request principal; `accessReview` remains a
-reviewer-authorized operation. The public user schema exposes actor lookup, not
-a current-caller or Group-resolution operation. This source snapshot is not a
-deployed-release support claim.
+the mutation resolver authorizes each write against the request principal;
+`accessReview` remains reviewer-authorized. The public user schema exposes
+actor lookup, not a current-caller or Group-resolution operation. This source
+snapshot is not a deployed-release support claim.
 
 The bundle's `requirements.groups` are generic subject identifiers, not a
 caller-membership claim or a dataset-specific allowlist. Do not normalize

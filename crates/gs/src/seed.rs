@@ -262,7 +262,7 @@ fn v2_submission_preflight(package: &bundle::V2Package) -> Result<()> {
             || resource.kind != "CategoryTaxonomy"
     }) {
         return Err(Error::unsupported(
-            "v2 Role/RoleBinding submission is not qualified by the selected alpha.12 target profile and has no CLI mutation, conflict/readback or receipt path. Creating a Role can activate existing unresolved bindings; no RBAC writes were attempted",
+            "v2 Role/RoleBinding submission has no CLI mutation, conflict/readback or receipt path. Creating a Role can activate existing unresolved bindings, and the public mutation has no atomic guard for that precondition; no RBAC writes were attempted",
         ));
     }
     Ok(())
@@ -1502,7 +1502,7 @@ mod tests {
             v2_submission_preflight(&package)
                 .unwrap_err()
                 .message
-                .contains("selected alpha.12 target profile")
+                .contains("no atomic guard")
         );
     }
 
@@ -1900,7 +1900,7 @@ credential_file={:?}
         package.resources[0].kind = "RoleBinding".into();
         let error = v2_submission_preflight(&package).unwrap_err();
         assert_eq!(error.code, "UNSUPPORTED");
-        assert!(error.message.contains("selected alpha.12 target profile"));
+        assert!(error.message.contains("no atomic guard"));
         assert_eq!(writes.get(), 0);
         v2_submission_preflight(&v2_fixture()).unwrap();
         submit().unwrap();
