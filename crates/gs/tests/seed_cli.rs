@@ -83,6 +83,25 @@ fn seed_defaults_to_v2_and_accepts_explicit_v1_package_or_archive() {
 }
 
 #[test]
+fn seed_accepts_repeatable_exact_group_attestations() {
+    use clap::Parser;
+    let cli = gs::cli::Cli::parse_from([
+        "gs",
+        "seed",
+        "--state-dir",
+        "/seed-state",
+        "--attest-group",
+        "system:group:readers",
+        "--attest-group",
+        "system:staff",
+    ]);
+    let gs::cli::Command::Seed(args) = cli.command else {
+        panic!()
+    };
+    assert_eq!(args.attest_group, ["system:group:readers", "system:staff"]);
+}
+
+#[test]
 fn seed_defaults_and_unsupported_waits_fail_before_credentials_or_network() {
     use clap::Parser;
     let cli = gs::cli::Cli::parse_from([

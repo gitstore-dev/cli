@@ -46,45 +46,40 @@ never sent to the registry or redirects.
 The v2 envelope declares its selection and resource inventory. The reader
 validates the envelope, bytes, checksums, paths, dependencies and supported
 resource profiles before target writes; bundle content is data-only and is
-never executed. Category-only packages with no `requirements.groups` can use
-the v1 seed-owned Git workspace, target reads, exact conflict checks, durable
-receipts, and resume reconciliation. This uses the selected alpha.12 contract
-profile and records that deployment qualification and terminal admission/
-readiness are still unverified. Use `--package` to select another v2 release,
-such as the category full package.
+never executed. Category packages use the v1 seed-owned Git workspace, target
+reads, exact conflict checks, durable receipts and resume reconciliation. This
+path requires the selected alpha.12 contract profile; deployment qualification
+and terminal admission/readiness remain unverified. Use `--package` to select
+another v2 release, such as the category full package.
 
-The v2 RBAC demo is never selected by default. Role/RoleBinding resources and
-any package with nonempty `requirements.groups` remain fail-closed before
-writes. Merged GitStore PR #657 documents standard group identities, but
-the public API has no authoritative, complete Group-subject resolution and
-membership query. `Actor.groups` is profile data, and AccessReview-supplied
-groups are hypothetical. Public RBAC mutations authorize each request as its
-actual GraphQL principal; caller identity binding is not the reason for this
-gate. The released alpha.12 public GraphQL schema already exposes role and
-role-binding queries/mutations, so target support can be tested by calling the
-public operation rather than requiring a generic capability profile. The CLI
-has no RBAC mutation/conflict/readback/receipt path. Creating a Role could
-activate existing unresolved RoleBindings, and the mutation does not atomically
-reject those references; a client-side check has a race. No group or
-permission grant is inferred.
+V2 Role/RoleBinding packages use the public GraphQL query and create operations,
+under the server's authorization for each request. RBAC-only imports require a
+selected GraphQL context and namespace, not Git selectors, a Git identity or
+the category alpha.12 profile. Before any writes, each distinct
+`requirements.groups` identifier must be acknowledged exactly once with
+`--attest-group <identifier>`; repeat the flag for multiple groups. This is an
+operator assertion (`operator-attested-not-server-verified`), not a claim that
+the server verified group existence, provider mapping or membership. The CLI
+never creates or enrolls groups, and does not use `Actor.groups` or hypothetical
+AccessReview groups as membership evidence.
 
-Supporting an operator-declared existing Group would need an explicit change
-to the approved seed contract. The proposed override would require an exact
-acknowledgement per required Group and report
-`operator-attested-not-server-verified`; the operator would attest that the
-configured provider mapping and membership were reviewed. This would not
-verify them, and would never create or enroll a Group. The current CLI keeps
-the fail-closed behavior until that trust model is approved.
+Roles are created before dependent RoleBindings. The CLI reports existing
+RoleBindings that refer to imported Roles, but this read is not atomic with
+Role creation; concurrent unresolved bindings may begin matching. A protected
+per-resource receipt supports resume, public readback and partial progress.
+Same-name mismatches fail; uncertain mutations are reconciled by reads and are
+never blindly retried. RBAC outcomes distinguish server acceptance and public
+observation from unverified admission/readiness. This does not claim all
+deployments expose or support the selected public operations.
 
-V2 acquisition, bundle validation, category-only submission/resume, and a
+V2 acquisition, bundle validation, category and RBAC submission/resume, and a
 local plan-only dry-run are implemented. The v2 `--dry-run` reports verified
 resource inventory, digests, dependencies, and bounded batches without querying
 GitStore or creating a receipt. It explicitly reports
 `previewCompleteness: partial-local-only` and `importSafety: not-established`;
 target identity, authorization, conflicts, deployment, capability, identity
 binding and permission review are not checked. It does not report conflicts as
-clear, imply a safe import, or claim groups as caller membership. RBAC v2
-submission/resume still returns `UNSUPPORTED` before target writes. Do not
+clear, imply a safe import, or claim groups as caller membership. Do not
 treat artifact validation or a local plan as target qualification. JSON/YAML
 include full resource and batch details up to 16 MiB; table output gives a
 bounded summary.
@@ -150,15 +145,31 @@ offline. The reviewed v0.1.0 archive/manifest pairing remains available for
 explicit v1 compatibility. No external ORAS/Git/Python is required.
 
 **Working v2 category submission:** the default v2 starter is executable when
-the selected target satisfies the alpha.12 contract and the package has no
-group/RBAC requirements. Use an absolute state directory under an existing
-owned parent:
+the selected target satisfies the alpha.12 contract. Use an absolute state
+directory under an existing owned parent:
 
 ```sh
 gs --context demo --namespace demo --repository catalog --ref main seed \
   --author-name 'Demo Operator' --author-email 'operator@example.com' \
   --state-dir "$HOME/demo-seed-v2" -o json
 ```
+
+RBAC-only package submissions instead use the selected GraphQL context and
+namespace; omit repository/ref and author flags. Supply one exact
+`--attest-group 'NAME'` for every distinct `requirements.groups` entry. For
+example, a package requiring `system:group:readers` needs:
+
+```sh
+gs --context demo --namespace demo seed --package "$RBAC_PACKAGE" \
+  --state-dir "$HOME/demo-seed-rbac" \
+  --attest-group 'system:group:readers' -o json
+```
+
+Replace `RBAC_PACKAGE` with an approved package reference. The acknowledgement
+is explicitly unverified; it does not prove that the Group exists, is trusted
+by the configured provider, or grants membership. Mixed category/RBAC packages
+also require Git repository/ref and author settings for their category phase;
+the category receipt completes before RBAC mutations begin.
 
 For an explicit legacy v1 import, select
 `--package ghcr.io/gitstore-dev/data:0.1.0-starter`.
@@ -203,10 +214,13 @@ it and select a fresh empty directory. A completed receipt remains resumable.
 ## Interpret results
 
 V1 imports and v2 imports/previews use the normal `SeedResult` envelope;
-progress goes to stderr. V2 RBAC submission fails with `UNSUPPORTED` (exit 6)
-before writes. A v2 local dry-run reports `submission: not-submitted`,
+progress goes to stderr. RBAC results include exact operator group
+acknowledgements, pre-existing RoleBinding names and per-resource statuses.
+Errors include structured partial progress; a mutation in `mutation-in-progress`
+state is reconciled by reads and never retried automatically. A v2 local
+dry-run reports `submission: not-submitted`,
 `previewCompleteness: partial-local-only`, `importSafety: not-established`,
-and `targetComparison: not-performed`. For submitted category-only v2 packages,
+and `targetComparison: not-performed`. For submitted category v2 packages,
 `submission: accepted` means Git accepted the planned ref updates.
 `materialization: observed` means public categories match their expected source
 revision, desired content and retained UID; v2 also verifies supplied labels

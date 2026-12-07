@@ -1,4 +1,4 @@
-//! Resumable seed submission for v1 and supported v2 category packages.
+//! Resumable seed submission for v1 and supported v2 resource packages.
 use crate::{
     cli::{Cli, SeedArgs},
     config::{self, Effective},
@@ -146,6 +146,7 @@ fn v2_preview(
     count: usize,
     bytes: u64,
     format: crate::cli::Format,
+    attest_group: &[String],
 ) -> Result<Value> {
     let batches = v2_batches(package, count, bytes)?;
     let detailed = matches!(format, crate::cli::Format::Json | crate::cli::Format::Yaml);
@@ -216,6 +217,10 @@ fn v2_preview(
         "conflicts":"not-checked",
         "deploymentQualification":"not-checked",
         "groupMembership":"not-inferred",
+        "groupAttestation":group_attestation_value(
+            package.requirements["groups"].as_array().unwrap(),
+            attest_group,
+        ),
         "submission":"not-submitted",
         "materialization":"unobserved",
         "admission":"unverified",
@@ -248,39 +253,580 @@ fn v2_preview(
     Ok(preview)
 }
 
-fn v2_submission_preflight(package: &bundle::V2Package) -> Result<()> {
-    if !package.requirements["groups"]
+fn group_attestation_value(required: &[Value], provided: &[String]) -> Value {
+    let required = required
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    let provided_set = provided.iter().cloned().collect::<BTreeSet<_>>();
+    let missing = required
+        .difference(&provided_set)
+        .cloned()
+        .collect::<Vec<_>>();
+    let unexpected = provided_set
+        .difference(&required)
+        .cloned()
+        .collect::<Vec<_>>();
+    let duplicates = provided.len() != provided_set.len();
+    let status = if required.is_empty() {
+        "not-required"
+    } else if missing.is_empty() && unexpected.is_empty() && !duplicates {
+        "operator-attested-not-server-verified"
+    } else if provided.is_empty() {
+        "not-provided"
+    } else {
+        "mismatch"
+    };
+    json!({
+        "status":status,
+        "serverVerified":false,
+        "requiredGroups":required.into_iter().collect::<Vec<_>>(),
+        "acknowledgedGroups":provided_set.iter().cloned().collect::<Vec<_>>(),
+        "missing":missing,
+        "unexpected":unexpected,
+        "duplicates":duplicates
+    })
+}
+
+fn validate_group_attestation(
+    package: &bundle::V2Package,
+    attest_group: &[String],
+) -> Result<Value> {
+    let required = package.requirements["groups"]
         .as_array()
-        .is_some_and(Vec::is_empty)
-    {
-        return Err(Error::unsupported(
-            "v2 Group subjects cannot be submitted: the public API has no authoritative trusted Group-resolution and membership query; Actor.groups is profile data and supplied accessReview groups are hypothetical. No RBAC writes were attempted",
-        ));
+        .ok_or_else(|| Error::usage("V2 package has no validated group requirement list"))?;
+    let value = group_attestation_value(required, attest_group);
+    check(
+        value["duplicates"] == false,
+        "repeat each --attest-group identifier only once",
+    )?;
+    check(
+        value["missing"].as_array().is_some_and(Vec::is_empty)
+            && value["unexpected"].as_array().is_some_and(Vec::is_empty),
+        "Supply --attest-group exactly once for every v2 required Group identifier; acknowledgements are operator attestations, not server verification",
+    )?;
+    Ok(value)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RbacReceipt {
+    version: u32,
+    scope: Value,
+    statuses: BTreeMap<String, String>,
+    preexisting_bindings: BTreeMap<String, Vec<String>>,
+}
+
+fn save_rbac_receipt(directory: &Path, receipt: &RbacReceipt) -> Result<()> {
+    let mut file = local(tempfile::NamedTempFile::new_in(directory))?;
+    local(
+        file.write_all(
+            &serde_json::to_vec_pretty(receipt)
+                .map_err(|_| Error::usage("Cannot encode RBAC seed receipt"))?,
+        ),
+    )?;
+    local(file.as_file().sync_all())?;
+    file.persist(directory.join("receipt.json"))
+        .map_err(|_| Error::usage("Cannot persist RBAC seed receipt"))?;
+    local(File::open(directory))?
+        .sync_all()
+        .map_err(|_| Error::usage("Cannot sync RBAC seed state"))
+}
+
+fn rbac_expected_spec(package: &bundle::V2Package, resource: &bundle::V2Resource) -> Result<Value> {
+    let content = local(fs::read(package.root.path().join(&resource.path)))?;
+    check(
+        content.len() as u64 == resource.bytes && bundle::hash(&content) == resource.sha256,
+        "verified RBAC resource changed before submission",
+    )?;
+    let text = std::str::from_utf8(&content)
+        .map_err(|_| Error::usage("Verified RBAC resource is not UTF-8"))?;
+    let document: Value =
+        serde_saphyr::from_str(text).map_err(|_| Error::usage("Invalid verified RBAC YAML"))?;
+    check(
+        document["apiVersion"] == bundle::V2_RBAC_API
+            && document["kind"] == resource.kind
+            && document["metadata"]["name"] == resource.name,
+        "verified RBAC resource identity changed",
+    )?;
+    let mut spec = document["spec"].clone();
+    if resource.kind == "RoleBinding" {
+        spec["roleRef"]["kind"] = json!("ROLE");
+        if let Some(subjects) = spec["subjects"].as_array_mut() {
+            for subject in subjects {
+                subject["kind"] = json!("GROUP");
+            }
+        }
     }
-    if package.resources.iter().any(|resource| {
-        resource.api_version != "catalog.gitstore.dev/v1beta1"
-            || resource.kind != "CategoryTaxonomy"
-    }) {
-        return Err(Error::unsupported(
-            "v2 Role/RoleBinding submission has no CLI mutation, conflict/readback or receipt path. Creating a Role can activate existing unresolved bindings, and the public mutation has no atomic guard for that precondition; no RBAC writes were attempted",
-        ));
+    Ok(spec)
+}
+
+fn string_list(value: &Value) -> Option<Vec<String>> {
+    let mut values = value
+        .as_array()?
+        .iter()
+        .map(|value| value.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    values.sort();
+    Some(values)
+}
+
+fn normalized_rbac_spec(kind: &str, spec: &Value) -> Option<Value> {
+    if kind == "Role" {
+        let rules = spec["rules"].as_array()?;
+        let rules = rules
+            .iter()
+            .map(|rule| {
+                Some(json!({
+                    "resources":string_list(&rule["resources"])?,
+                    "verbs":string_list(&rule["verbs"])?,
+                    "resourceNames":rule.get("resourceNames").filter(|value| !value.is_null()).and_then(string_list).unwrap_or_default(),
+                    "when":rule.get("when").filter(|value| !value.is_null()).and_then(Value::as_array).cloned().unwrap_or_default()
+                }))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(json!({"rules":rules}))
+    } else {
+        let role_ref = &spec["roleRef"];
+        let mut subjects = spec["subjects"].as_array()?.clone();
+        subjects.sort_by_key(Value::to_string);
+        Some(json!({
+            "roleRef":{"kind":role_ref["kind"],"name":role_ref["name"]},
+            "subjects":subjects
+        }))
+    }
+}
+
+fn rbac_resource_query(
+    client: &graphql::Client,
+    namespace: &str,
+    resource: &bundle::V2Resource,
+) -> Result<Option<Value>> {
+    let (field, query_text) = if resource.kind == "Role" {
+        (
+            "role",
+            "query SeedRole($by:RoleBy!){role(by:$by){apiVersion kind metadata{name namespace uid resourceVersion} spec{rules{resources verbs resourceNames when{token attribute{attr op value values}}}}}}",
+        )
+    } else {
+        (
+            "roleBinding",
+            "query SeedRoleBinding($by:RoleBindingBy!){roleBinding(by:$by){apiVersion kind metadata{name namespace uid resourceVersion} spec{roleRef{kind name} subjects{kind name}}}}",
+        )
+    };
+    let request = graphql::validate(json!({
+        "query":query_text,
+        "variables":{"by":{"namespacePath":{"namespace":namespace,"name":resource.name}}}
+    }))?;
+    let reply = client.execute(&request)?;
+    if let Some(error) = reply.error {
+        let exactly_scoped_not_found = error.code == "NOT_FOUND"
+            && reply.body["data"][field].is_null()
+            && reply.body["errors"].as_array().is_some_and(|errors| {
+                errors.len() == 1
+                    && errors[0]["path"] == json!([field])
+                    && errors[0]["extensions"]["code"] == "NOT_FOUND"
+            });
+        if exactly_scoped_not_found {
+            return Ok(None);
+        }
+        return Err(error);
+    }
+    let data = reply
+        .body
+        .get("data")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| Error::remote("RBAC target read returned no data"))?;
+    match data.get(field) {
+        Some(Value::Null) => Ok(None),
+        Some(value) if value.is_object() => Ok(Some(value.clone())),
+        _ => Err(Error::remote("RBAC target read returned an invalid object")),
+    }
+}
+
+fn rbac_resource_matches(
+    current: &Value,
+    resource: &bundle::V2Resource,
+    namespace: &str,
+    expected_spec: &Value,
+) -> bool {
+    current["apiVersion"] == bundle::V2_RBAC_API
+        && current["kind"] == resource.kind
+        && current["metadata"]["name"] == resource.name
+        && current["metadata"]["namespace"] == namespace
+        && normalized_rbac_spec(&resource.kind, &current["spec"])
+            == normalized_rbac_spec(&resource.kind, expected_spec)
+}
+
+fn preexisting_role_bindings(
+    client: &graphql::Client,
+    namespace: &str,
+    role_name: &str,
+) -> Result<Vec<String>> {
+    let mut after = None::<String>;
+    let mut matching = BTreeSet::new();
+    for _ in 0..1000 {
+        let data = query(
+            client,
+            "query SeedRoleBindings($namespace:String!,$first:Int!,$after:String){roleBindings(namespace:$namespace,first:$first,after:$after){edges{node{metadata{name} spec{roleRef{kind name}}}} pageInfo{hasNextPage endCursor}}}".into(),
+            json!({"namespace":namespace,"first":100,"after":after}),
+        )?;
+        let connection = &data["roleBindings"];
+        let edges = connection["edges"]
+            .as_array()
+            .ok_or_else(|| Error::remote("RBAC binding list returned invalid data"))?;
+        for edge in edges {
+            let node = &edge["node"];
+            if node["spec"]["roleRef"]["kind"] == "ROLE"
+                && node["spec"]["roleRef"]["name"] == role_name
+            {
+                let name = node["metadata"]["name"]
+                    .as_str()
+                    .ok_or_else(|| Error::remote("RBAC binding has no name"))?;
+                matching.insert(name.to_owned());
+            }
+        }
+        if connection["pageInfo"]["hasNextPage"] != true {
+            return Ok(matching.into_iter().collect());
+        }
+        let cursor = connection["pageInfo"]["endCursor"]
+            .as_str()
+            .filter(|cursor| !cursor.is_empty())
+            .ok_or_else(|| Error::remote("RBAC binding pagination cursor is unavailable"))?;
+        check(
+            after.as_deref() != Some(cursor),
+            "RBAC binding pagination did not advance",
+        )?;
+        after = Some(cursor.to_owned());
+    }
+    Err(Error::usage("RBAC binding list exceeds pagination bound"))
+}
+
+fn mutate_rbac_resource(
+    client: &graphql::Client,
+    namespace: &str,
+    resource: &bundle::V2Resource,
+    spec: &Value,
+) -> Result<()> {
+    let (mutation, field, input_type) = if resource.kind == "Role" {
+        ("createRole", "role", "CreateRoleInput")
+    } else {
+        ("createRoleBinding", "roleBinding", "CreateRoleBindingInput")
+    };
+    let input = json!({
+        "apiVersion":bundle::V2_RBAC_API,
+        "kind":resource.kind,
+        "metadata":{"name":resource.name,"namespace":namespace},
+        "spec":spec
+    });
+    let query = format!(
+        "mutation SeedCreate($input:{input_type}! ){{{mutation}(input:$input){{{field}{{apiVersion kind metadata{{name namespace uid resourceVersion}}}}}}}}"
+    );
+    let request = graphql::validate(json!({"query":query,"variables":{"input":input}}))?;
+    let reply = client.execute(&request)?;
+    if let Some(mut error) = reply.error {
+        if graphql::definite_mutation_rejection(&reply.body) {
+            error.submission = None;
+        }
+        return Err(error);
+    }
+    if !reply.body["data"][mutation][field].is_object() {
+        return Err(Error::remote("RBAC mutation returned no created resource").uncertain());
     }
     Ok(())
 }
 
+fn rbac_progress(receipt: &RbacReceipt, attestation: &Value) -> Value {
+    json!({
+        "groupAttestation":attestation,
+        "preexistingMatchingBindings":receipt.preexisting_bindings,
+        "resourceStatuses":receipt.statuses,
+        "roleActivationWarning":"Role creation is not atomic with unresolved RoleBindings; concurrent bindings may begin matching.",
+        "admission":"not-verified",
+        "readiness":"not-verified"
+    })
+}
+
+struct RbacExecution<'a> {
+    client: &'a graphql::Client,
+    namespace: &'a str,
+    requested: &'a Path,
+    resume: bool,
+    package: &'a bundle::V2Package,
+    manifest_digest: Option<&'a str>,
+    attestation: Value,
+    identity: Value,
+}
+
+fn execute_v2_rbac(
+    cli: &Cli,
+    effective: &Effective,
+    args: &SeedArgs,
+    package: &bundle::V2Package,
+    manifest_digest: Option<&str>,
+    attestation: Value,
+) -> Result<Value> {
+    let namespace = effective.namespace()?;
+    let account = effective
+        .context
+        .accounts
+        .get(&effective.context.account)
+        .ok_or_else(|| Error::auth("Selected GraphQL account is unavailable"))?;
+    let client = graphql::Client::for_seed(
+        &effective.context.endpoint,
+        credentials::token(cli, effective)?,
+        cli.timeout(),
+    )?;
+    let requested = args
+        .state_dir
+        .as_deref()
+        .ok_or_else(|| Error::usage("Select --state-dir"))?;
+    execute_v2_rbac_with_client(RbacExecution {
+        client: &client,
+        namespace,
+        requested,
+        resume: args.resume,
+        package,
+        manifest_digest,
+        attestation,
+        identity: json!({
+            "endpoint":effective.context.endpoint,
+            "account":effective.context.account,
+            "issuer":account.issuer,
+            "contractProfile":effective.context.contract_profile
+        }),
+    })
+}
+
+fn execute_v2_rbac_with_client(execution: RbacExecution<'_>) -> Result<Value> {
+    let RbacExecution {
+        client,
+        namespace,
+        requested,
+        resume,
+        package,
+        manifest_digest,
+        attestation,
+        identity,
+    } = execution;
+    let resources = package
+        .resources
+        .iter()
+        .filter(|resource| resource.kind == "Role" || resource.kind == "RoleBinding")
+        .collect::<Vec<_>>();
+    check(!resources.is_empty(), "v2 package has no RBAC resources")?;
+    let scope = json!({
+        "target":identity,
+        "namespace":namespace,
+        "archiveDigest":package.archive_digest,
+        "manifestDigest":manifest_digest,
+        "dataset":package.dataset,
+        "version":package.version,
+        "selection":package.selection,
+        "groups":attestation["acknowledgedGroups"],
+        "resources":resources.iter().map(|resource|json!({
+            "path":resource.path,
+            "kind":resource.kind,
+            "name":resource.name,
+            "sha256":resource.sha256,
+            "dependencies":resource.depends_on
+        })).collect::<Vec<_>>()
+    });
+    check(
+        requested.is_absolute(),
+        "seed state directory must be absolute",
+    )?;
+    let parent = requested
+        .parent()
+        .ok_or_else(|| Error::usage("Invalid seed state directory"))?;
+    let base = local(parent.canonicalize())?.join(
+        requested
+            .file_name()
+            .ok_or_else(|| Error::usage("Invalid seed state directory"))?,
+    );
+    let directory = base.join("rbac-v2");
+    let _lock = lock(&directory)?;
+    let path = directory.join("receipt.json");
+    let existing = receipt_exists(&directory)?;
+    let mut receipt: RbacReceipt = if existing {
+        if !resume {
+            return Err(conflict(
+                "RBAC seed receipt already exists; use --resume with identical inputs",
+            ));
+        }
+        let record: RbacReceipt = serde_json::from_value(input::json(&input::protected(&path)?)?)
+            .map_err(|_| conflict("Invalid RBAC seed receipt"))?;
+        check(
+            record.version == 1 && record.scope == scope,
+            "RBAC resume target/artifact/group acknowledgements changed",
+        )?;
+        record
+    } else {
+        if resume {
+            return Err(Error::usage("No RBAC seed receipt to resume"));
+        }
+        RbacReceipt {
+            version: 1,
+            scope,
+            statuses: resources
+                .iter()
+                .map(|resource| (resource.path.clone(), "pending".to_owned()))
+                .collect(),
+            preexisting_bindings: BTreeMap::new(),
+        }
+    };
+
+    if !existing {
+        for resource in &resources {
+            if resource.kind == "Role" {
+                let bindings = preexisting_role_bindings(client, namespace, &resource.name)?;
+                receipt
+                    .preexisting_bindings
+                    .insert(resource.name.clone(), bindings);
+            }
+        }
+        save_rbac_receipt(&directory, &receipt)?;
+    }
+
+    let submit = (|| -> Result<()> {
+        for resource in resources {
+            let expected_spec = rbac_expected_spec(package, resource)?;
+            let status = receipt
+                .statuses
+                .get(&resource.path)
+                .cloned()
+                .unwrap_or_default();
+            let current = rbac_resource_query(client, namespace, resource)?;
+            if let Some(current) = current {
+                if !rbac_resource_matches(&current, resource, namespace, &expected_spec) {
+                    return Err(conflict(
+                    "An RBAC resource with this name exists but differs from the verified package",
+                )
+                .with_progress(rbac_progress(&receipt, &attestation)));
+                }
+                if status == "pending" {
+                    receipt
+                        .statuses
+                        .insert(resource.path.clone(), "preexisting-match".into());
+                } else {
+                    receipt
+                        .statuses
+                        .insert(resource.path.clone(), "observed-match".into());
+                }
+                save_rbac_receipt(&directory, &receipt)?;
+                continue;
+            }
+            match status.as_str() {
+                "pending" => {}
+                "mutation-in-progress" | "transport-accepted" => {
+                    let mut error = Error::remote(
+                        "RBAC mutation may have succeeded but the public read does not yet show the resource; refusing to retry",
+                    );
+                    if status == "mutation-in-progress" {
+                        error = error.uncertain();
+                    }
+                    return Err(error.with_progress(rbac_progress(&receipt, &attestation)));
+                }
+                "preexisting-match" | "observed-match" => {
+                    return Err(conflict(
+                        "Previously observed RBAC resource disappeared; refusing to recreate it",
+                    )
+                    .with_progress(rbac_progress(&receipt, &attestation)));
+                }
+                _ => return Err(conflict("RBAC receipt has an unknown resource state")),
+            }
+            receipt
+                .statuses
+                .insert(resource.path.clone(), "mutation-in-progress".into());
+            save_rbac_receipt(&directory, &receipt)?;
+            if let Err(mut error) =
+                mutate_rbac_resource(client, namespace, resource, &expected_spec)
+            {
+                if error.submission.as_deref() != Some("unknown") {
+                    receipt
+                        .statuses
+                        .insert(resource.path.clone(), "rejected".into());
+                    save_rbac_receipt(&directory, &receipt)?;
+                }
+                error.progress = Some(Box::new(rbac_progress(&receipt, &attestation)));
+                return Err(error);
+            }
+            receipt
+                .statuses
+                .insert(resource.path.clone(), "transport-accepted".into());
+            save_rbac_receipt(&directory, &receipt)?;
+            let current = rbac_resource_query(client, namespace, resource)?;
+            if !current.as_ref().is_some_and(|current| {
+                rbac_resource_matches(current, resource, namespace, &expected_spec)
+            }) {
+                return Err(Error::remote("RBAC mutation was accepted but matching public readback is not yet available; resume to reconcile without retrying")
+                .with_progress(rbac_progress(&receipt, &attestation)));
+            }
+            receipt
+                .statuses
+                .insert(resource.path.clone(), "observed-match".into());
+            save_rbac_receipt(&directory, &receipt)?;
+        }
+        Ok(())
+    })();
+    if let Err(mut error) = submit {
+        error
+            .progress
+            .get_or_insert_with(|| Box::new(rbac_progress(&receipt, &attestation)));
+        return Err(error);
+    }
+    Ok(json!({
+        "format":"gitstore.seed/v2",
+        "dataset":package.dataset,
+        "datasetVersion":package.version,
+        "namespace":namespace,
+        "groupAttestation":attestation,
+        "resources":receipt.statuses,
+        "preexistingMatchingBindings":receipt.preexisting_bindings,
+        "roleCreationWarning":"Role creation is not atomic with unresolved RoleBindings; concurrent bindings may begin matching.",
+        "submission":"server-accepted-and-publicly-observed",
+        "admission":"not-verified",
+        "readiness":"not-verified"
+    }))
+}
+
 fn v2_category_package(
-    package: bundle::V2Package,
+    package: &bundle::V2Package,
     manifest_digest: Option<String>,
 ) -> Result<(Package, String)> {
-    v2_submission_preflight(&package)?;
-    let mut records = Vec::with_capacity(package.resources.len());
+    let categories = package
+        .resources
+        .iter()
+        .filter(|resource| resource.kind == "CategoryTaxonomy")
+        .collect::<Vec<_>>();
+    check(
+        !categories.is_empty(),
+        "v2 package has no category resources",
+    )?;
+    let mut records = Vec::with_capacity(categories.len());
     let mut expected_metadata = BTreeMap::new();
-    for resource in &package.resources {
+    let root = bundle::temporary()?;
+    let copy_verified = |path: &str, bytes: u64, sha256: &str| -> Result<()> {
+        let source = package.root.path().join(path);
+        let content = local(fs::read(&source))?;
+        check(
+            content.len() as u64 == bytes && bundle::hash(&content) == sha256,
+            "verified v2 file changed before submission",
+        )?;
+        let destination = root.path().join(path);
+        if let Some(parent) = destination.parent() {
+            local(fs::create_dir_all(parent))?;
+        }
+        local(fs::write(destination, content))?;
+        Ok(())
+    };
+    for resource in categories {
         let content = local(fs::read(package.root.path().join(&resource.path)))?;
         check(
             content.len() as u64 == resource.bytes && bundle::hash(&content) == resource.sha256,
             "verified v2 resource changed before submission",
         )?;
+        copy_verified(&resource.path, resource.bytes, &resource.sha256)?;
         let text = std::str::from_utf8(&content)
             .map_err(|_| Error::usage("Verified v2 category is not UTF-8"))?;
         let (frontmatter, _) = bundle::document(text)?;
@@ -310,10 +856,13 @@ fn v2_category_package(
             sha256: resource.sha256.clone(),
         });
     }
-    let dataset = package.dataset;
+    for notice in &package.notices {
+        copy_verified(&notice.path, notice.bytes, &notice.sha256)?;
+    }
+    let dataset = package.dataset.clone();
     Ok((
         Package {
-            root: package.root,
+            root,
             records,
             expected_metadata,
             notice_files: package
@@ -326,11 +875,11 @@ fn v2_category_package(
                 .iter()
                 .map(|notice| (notice.path.clone(), (notice.bytes, notice.sha256.clone())))
                 .collect(),
-            archive_digest: package.archive_digest,
+            archive_digest: package.archive_digest.clone(),
             manifest_digest,
-            selection: package.selection,
-            version: package.version,
-            requirements: package.requirements,
+            selection: package.selection.clone(),
+            version: package.version.clone(),
+            requirements: package.requirements.clone(),
         },
         dataset,
     ))
@@ -802,6 +1351,14 @@ fn failure_progress(
     error.message.push_str(&format!(
         "; stopped at {operation}; observed inventory [0..{observed_end}), transport-accepted [0..{accepted_end}), unattempted [{unknown_end}..{total}); inventory indices are zero-based, end-exclusive"
     ));
+    error.progress = Some(Box::new(json!({
+        "phase":operation,
+        "observedEnd":observed_end,
+        "transportAcceptedEnd":accepted_end,
+        "unattemptedStart":unknown_end,
+        "unattemptedEnd":total,
+        "indexConvention":"zero-based, end-exclusive"
+    })));
 }
 
 fn target_identity(target: &Value, namespace: &str, repository: &str) -> Result<()> {
@@ -818,15 +1375,12 @@ fn target_identity(target: &Value, namespace: &str, repository: &str) -> Result<
 
 pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Value> {
     let end = Instant::now() + cli.timeout();
-    let early_acquired = if args.dry_run {
-        Some(crate::seed_source::acquire(args, end)?)
-    } else {
-        None
-    };
-    if let Some(crate::seed_source::AcquiredPackage::V2 {
-        package,
-        manifest_digest,
-    }) = &early_acquired
+    let acquired = crate::seed_source::acquire(args, end)?;
+    if args.dry_run
+        && let crate::seed_source::AcquiredPackage::V2 {
+            package,
+            manifest_digest,
+        } = &acquired
     {
         return v2_preview(
             package,
@@ -834,6 +1388,36 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
             args.batch_size as usize,
             args.batch_bytes as u64,
             cli.format(),
+            &args.attest_group,
+        );
+    }
+    let group_attestation = match &acquired {
+        crate::seed_source::AcquiredPackage::V2 { package, .. } => {
+            Some(validate_group_attestation(package, &args.attest_group)?)
+        }
+        crate::seed_source::AcquiredPackage::V1(_) if !args.attest_group.is_empty() => {
+            return Err(Error::usage(
+                "--attest-group applies only to v2 RBAC bundles",
+            ));
+        }
+        _ => None,
+    };
+    if let crate::seed_source::AcquiredPackage::V2 {
+        package,
+        manifest_digest,
+    } = &acquired
+        && !package
+            .resources
+            .iter()
+            .any(|resource| resource.kind == "CategoryTaxonomy")
+    {
+        return execute_v2_rbac(
+            cli,
+            effective,
+            args,
+            package,
+            manifest_digest.as_deref(),
+            group_attestation.unwrap_or_else(|| json!({"status":"not-required"})),
         );
     }
     if !config::alpha12_or_later(effective.context.contract_profile.as_deref()) {
@@ -885,10 +1469,6 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
     let target = query(&client,"query SeedRepository($by:RepositoryBy!){repository(by:$by){id metadata{name namespace uid}}}".into(),json!({"by":{"namespacePath":{"namespace":namespace,"name":repository}}}))?;
     let target = &target["repository"];
     target_identity(target, namespace, repository)?;
-    let acquired = match early_acquired {
-        Some(acquired) => acquired,
-        None => crate::seed_source::acquire(args, end)?,
-    };
     let prepared = PreparedTarget {
         effective,
         args,
@@ -906,8 +1486,55 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
             package,
             manifest_digest,
         } => {
-            let (category_package, dataset) = v2_category_package(package, manifest_digest)?;
-            execute_package(prepared, category_package, Some(dataset))
+            let has_rbac = package
+                .resources
+                .iter()
+                .any(|resource| resource.kind == "Role" || resource.kind == "RoleBinding");
+            let (category_package, dataset) =
+                v2_category_package(&package, manifest_digest.clone())?;
+            let category_result = match execute_package(prepared, category_package, Some(dataset)) {
+                Ok(result) => result,
+                Err(mut error) => {
+                    if has_rbac {
+                        error.progress = Some(Box::new(json!({
+                            "categoryProgress":error.progress.take(),
+                            "rbacStatus":"not-started",
+                            "groupAttestation":group_attestation
+                        })));
+                    }
+                    return Err(error);
+                }
+            };
+            if has_rbac {
+                let attestation = group_attestation
+                    .unwrap_or_else(|| json!({"status":"not-required","serverVerified":false}));
+                match execute_v2_rbac(
+                    cli,
+                    effective,
+                    args,
+                    &package,
+                    manifest_digest.as_deref(),
+                    attestation.clone(),
+                ) {
+                    Ok(rbac_result) => Ok(json!({
+                        "format":"gitstore.seed/v2",
+                        "categorySubmission":category_result,
+                        "rbacSubmission":rbac_result,
+                        "groupAttestation":attestation
+                    })),
+                    Err(mut error) => {
+                        let rbac_progress = error.progress.take();
+                        error.progress = Some(Box::new(json!({
+                            "categorySubmission":category_result,
+                            "rbacProgress":rbac_progress,
+                            "groupAttestation":attestation
+                        })));
+                        Err(error)
+                    }
+                }
+            } else {
+                Ok(category_result)
+            }
         }
     }
 }
@@ -1411,10 +2038,54 @@ mod tests {
             requirements: json!({"groups":[]}),
         }
     }
+    fn rbac_fixture() -> bundle::V2Package {
+        let root = test_tempdir();
+        let role_path = "datasets/access/reader.yaml";
+        let binding_path = "datasets/access/readers.yaml";
+        let role = b"apiVersion: rbac.authorization.gitstore.dev/v1beta1\nkind: Role\nmetadata:\n  name: reader\nspec:\n  rules:\n    - resources: [repositories]\n      verbs: [get]\n";
+        let binding = b"apiVersion: rbac.authorization.gitstore.dev/v1beta1\nkind: RoleBinding\nmetadata:\n  name: readers\nspec:\n  roleRef:\n    kind: Role\n    name: reader\n  subjects:\n    - kind: Group\n      name: system:group:readers\n";
+        for (path, content) in [
+            (role_path, role.as_slice()),
+            (binding_path, binding.as_slice()),
+        ] {
+            let destination = root.path().join(path);
+            fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            fs::write(destination, content).unwrap();
+        }
+        bundle::V2Package {
+            root,
+            resources: vec![
+                bundle::V2Resource {
+                    api_version: bundle::V2_RBAC_API.into(),
+                    kind: "Role".into(),
+                    name: "reader".into(),
+                    path: role_path.into(),
+                    bytes: role.len() as u64,
+                    sha256: bundle::hash(role),
+                    depends_on: Vec::new(),
+                },
+                bundle::V2Resource {
+                    api_version: bundle::V2_RBAC_API.into(),
+                    kind: "RoleBinding".into(),
+                    name: "readers".into(),
+                    path: binding_path.into(),
+                    bytes: binding.len() as u64,
+                    sha256: bundle::hash(binding),
+                    depends_on: vec![role_path.into()],
+                },
+            ],
+            notices: Vec::new(),
+            archive_digest: format!("sha256:{}", "b".repeat(64)),
+            dataset: "rbac-fixture".into(),
+            selection: "minimal".into(),
+            version: "2.0.0".into(),
+            requirements: json!({"groups":["system:group:readers"]}),
+        }
+    }
     #[test]
     fn v2_preview_is_bounded_dependency_ordered_and_rechecks_staged_content() {
         let package = v2_fixture();
-        let preview = v2_preview(&package, None, 10, 1024, crate::cli::Format::Json).unwrap();
+        let preview = v2_preview(&package, None, 10, 1024, crate::cli::Format::Json, &[]).unwrap();
         assert_eq!(preview["format"], "gitstore.seed/v2");
         assert_eq!(preview["planOnly"], true);
         assert_eq!(preview["submission"], "not-submitted");
@@ -1438,10 +2109,10 @@ mod tests {
         );
         assert_eq!(preview["batches"][1]["start"], 1);
         assert_eq!(preview["batches"][1]["end"], 2);
-        let table = v2_preview(&package, None, 10, 1024, crate::cli::Format::Table).unwrap();
+        let table = v2_preview(&package, None, 10, 1024, crate::cli::Format::Table, &[]).unwrap();
         assert_eq!(table["batchCount"], 2);
         assert!(table.get("resourcePlan").is_none());
-        let yaml = v2_preview(&package, None, 10, 1024, crate::cli::Format::Yaml).unwrap();
+        let yaml = v2_preview(&package, None, 10, 1024, crate::cli::Format::Yaml, &[]).unwrap();
         assert_eq!(yaml["resourcePlan"].as_array().unwrap().len(), 2);
         assert!(v2_batches(&package, 10, 1).is_err());
         assert!(v2_batches(&package, 0, 1024).is_err());
@@ -1452,7 +2123,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            v2_preview(&package, None, 10, 1024, crate::cli::Format::Json)
+            v2_preview(&package, None, 10, 1024, crate::cli::Format::Json, &[])
                 .unwrap_err()
                 .message
                 .contains("changed during preview")
@@ -1461,7 +2132,7 @@ mod tests {
         let package = v2_fixture();
         fs::write(package.root.path().join("LICENSE"), "changed").unwrap();
         assert!(
-            v2_preview(&package, None, 10, 1024, crate::cli::Format::Json)
+            v2_preview(&package, None, 10, 1024, crate::cli::Format::Json, &[])
                 .unwrap_err()
                 .message
                 .contains("notice changed during preview")
@@ -1469,9 +2140,9 @@ mod tests {
     }
 
     #[test]
-    fn v2_category_submission_uses_verified_generic_resources_and_rejects_rbac_requirements() {
+    fn v2_category_submission_uses_verified_generic_resources_and_group_acknowledgement_is_exact() {
         let package = v2_fixture();
-        let (converted, dataset) = v2_category_package(package, Some("sha256:manifest".into()))
+        let (converted, dataset) = v2_category_package(&package, Some("sha256:manifest".into()))
             .expect("category-only v2 package is supported");
         assert_eq!(dataset, "fixture");
         assert_eq!(converted.records.len(), 2);
@@ -1488,27 +2159,31 @@ mod tests {
         assert_eq!(converted.notice_digests["LICENSE"].0, 12);
 
         let mut package = v2_fixture();
-        package.requirements["groups"] = json!(["system:group:readers"]);
+        package.requirements["groups"] = json!(["system:group:readers", "system:group:admins"]);
+        assert!(validate_group_attestation(&package, &[]).is_err());
         assert!(
-            v2_submission_preflight(&package)
-                .unwrap_err()
-                .message
-                .contains("authoritative trusted Group-resolution")
+            validate_group_attestation(
+                &package,
+                &["system:group:readers".into(), "system:group:admins".into()]
+            )
+            .is_ok()
         );
-
-        let mut package = v2_fixture();
-        package.resources[0].kind = "Role".into();
         assert!(
-            v2_submission_preflight(&package)
-                .unwrap_err()
-                .message
-                .contains("no atomic guard")
+            validate_group_attestation(
+                &package,
+                &[
+                    "system:group:readers".into(),
+                    "system:group:admins".into(),
+                    "system:group:admins".into()
+                ]
+            )
+            .is_err()
         );
     }
 
     #[test]
     fn v2_category_commit_plan_preserves_raw_paths_and_resume_prefix() {
-        let (package, _) = v2_category_package(v2_fixture(), None).unwrap();
+        let (package, _) = v2_category_package(&v2_fixture(), None).unwrap();
         let temp = tempfile::tempdir().unwrap();
         let repo = Repository::init_bare(temp.path()).unwrap();
         let mut saved = receipt(&package);
@@ -1548,7 +2223,7 @@ mod tests {
 
     #[test]
     fn v2_commit_planning_rechecks_license_notice_digest() {
-        let (package, _) = v2_category_package(v2_fixture(), None).unwrap();
+        let (package, _) = v2_category_package(&v2_fixture(), None).unwrap();
         fs::write(package.root.path().join("LICENSE"), "changed").unwrap();
         let temp = tempfile::tempdir().unwrap();
         let repo = Repository::init_bare(temp.path()).unwrap();
@@ -1576,7 +2251,7 @@ mod tests {
         let remote_repo = Repository::init_bare(&remote_path).unwrap();
         let git = git_http_fixture::HttpGit::new(&remote_path, git_http_fixture::Auth::Bearer);
         let (package, dataset) =
-            v2_category_package(v2_fixture(), Some("sha256:manifest".into())).unwrap();
+            v2_category_package(&v2_fixture(), Some("sha256:manifest".into())).unwrap();
         let expected = package
             .records
             .iter()
@@ -1674,7 +2349,7 @@ credential_file={:?}
                     target: &target,
                     end: Instant::now() + Duration::from_secs(30),
                 },
-                v2_category_package(v2_fixture(), Some("sha256:manifest".into()))
+                v2_category_package(&v2_fixture(), Some("sha256:manifest".into()))
                     .unwrap()
                     .0,
                 Some(dataset.clone()),
@@ -1889,22 +2564,193 @@ credential_file={:?}
         assert!(pending.message.contains("unattempted [4..5)"));
     }
     #[test]
-    fn unsupported_v2_resources_reject_before_any_submission() {
-        use std::cell::Cell;
-        let writes = Cell::new(0);
-        let submit = || {
-            writes.set(writes.get() + 1);
-            Ok::<(), Error>(())
+    fn rbac_resume_comparison_rejects_semantic_differences() {
+        let role = bundle::V2Resource {
+            api_version: bundle::V2_RBAC_API.into(),
+            kind: "Role".into(),
+            name: "reader".into(),
+            path: "datasets/access/reader.yaml".into(),
+            bytes: 1,
+            sha256: "a".repeat(64),
+            depends_on: Vec::new(),
         };
-        let mut package = v2_fixture();
-        package.resources[0].kind = "RoleBinding".into();
-        let error = v2_submission_preflight(&package).unwrap_err();
-        assert_eq!(error.code, "UNSUPPORTED");
-        assert!(error.message.contains("no atomic guard"));
-        assert_eq!(writes.get(), 0);
-        v2_submission_preflight(&v2_fixture()).unwrap();
-        submit().unwrap();
-        assert_eq!(writes.get(), 1);
+        let expected = json!({"rules":[{"resources":["repositories"],"verbs":["get"]}]});
+        let current = json!({
+            "apiVersion":bundle::V2_RBAC_API,
+            "kind":"Role",
+            "metadata":{"name":"reader","namespace":"shop"},
+            "spec":{"rules":[{"resources":["repositories"],"verbs":["get"],"resourceNames":null,"when":null}]}
+        });
+        assert!(rbac_resource_matches(&current, &role, "shop", &expected));
+        let mut narrower = current.clone();
+        narrower["spec"]["rules"][0]["resourceNames"] = json!(["catalog"]);
+        assert!(!rbac_resource_matches(&narrower, &role, "shop", &expected));
+        assert!(!rbac_resource_matches(&current, &role, "other", &expected));
+
+        let binding = bundle::V2Resource {
+            api_version: bundle::V2_RBAC_API.into(),
+            kind: "RoleBinding".into(),
+            name: "readers".into(),
+            path: "datasets/access/readers.yaml".into(),
+            bytes: 1,
+            sha256: "b".repeat(64),
+            depends_on: vec![role.path.clone()],
+        };
+        let expected = json!({
+            "roleRef":{"kind":"ROLE","name":"reader"},
+            "subjects":[{"kind":"GROUP","name":"system:group:readers"}]
+        });
+        let binding_value = json!({
+            "apiVersion":bundle::V2_RBAC_API,
+            "kind":"RoleBinding",
+            "metadata":{"name":"readers","namespace":"shop"},
+            "spec":expected
+        });
+        assert!(rbac_resource_matches(
+            &binding_value,
+            &binding,
+            "shop",
+            &expected
+        ));
+        let mut wrong_subject_kind = binding_value.clone();
+        wrong_subject_kind["spec"]["subjects"][0]["kind"] = json!("USER");
+        assert!(!rbac_resource_matches(
+            &wrong_subject_kind,
+            &binding,
+            "shop",
+            &expected
+        ));
+    }
+    #[test]
+    fn rbac_submission_resumes_lost_role_reply_without_duplicate_mutation() {
+        let package = rbac_fixture();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/graphql", server.server_addr());
+        let worker = std::thread::spawn(move || {
+            let mut role: Option<Value> = None;
+            let mut binding: Option<Value> = None;
+            let mut writes = Vec::new();
+            for index in 0..7 {
+                let mut request = server.recv().unwrap();
+                let mut text = String::new();
+                request.as_reader().read_to_string(&mut text).unwrap();
+                let envelope: Value = serde_json::from_str(&text).unwrap();
+                let operation = envelope["query"].as_str().unwrap();
+                let variables = &envelope["variables"];
+                let response = if operation.contains("roleBindings(namespace:") {
+                    json!({"data":{"roleBindings":{"edges":[{"node":{"metadata":{"name":"legacy-readers"},"spec":{"roleRef":{"kind":"ROLE","name":"reader"}}}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}})
+                } else if operation.contains("roleBinding(by:") {
+                    match &binding {
+                        Some(binding) => json!({"data":{"roleBinding":binding}}),
+                        None => {
+                            json!({"data":{"roleBinding":null},"errors":[{"path":["roleBinding"],"extensions":{"code":"NOT_FOUND"}}]})
+                        }
+                    }
+                } else if operation.contains("role(by:") {
+                    match &role {
+                        Some(role) => json!({"data":{"role":role}}),
+                        None => {
+                            json!({"data":{"role":null},"errors":[{"path":["role"],"extensions":{"code":"NOT_FOUND"}}]})
+                        }
+                    }
+                } else if operation.contains("createRoleBinding") {
+                    writes.push("RoleBinding");
+                    let input = &variables["input"];
+                    assert_eq!(input["metadata"]["namespace"], "shop");
+                    assert_eq!(input["spec"]["roleRef"]["kind"], "ROLE");
+                    assert_eq!(input["spec"]["subjects"][0]["kind"], "GROUP");
+                    binding = Some(json!({
+                        "apiVersion":input["apiVersion"],
+                        "kind":input["kind"],
+                        "metadata":{"name":input["metadata"]["name"],"namespace":input["metadata"]["namespace"],"uid":"binding-uid","resourceVersion":"2"},
+                        "spec":input["spec"]
+                    }));
+                    json!({"data":{"createRoleBinding":{"roleBinding":binding}}})
+                } else if operation.contains("createRole") {
+                    writes.push("Role");
+                    let input = &variables["input"];
+                    assert_eq!(input["metadata"]["namespace"], "shop");
+                    role = Some(json!({
+                        "apiVersion":input["apiVersion"],
+                        "kind":input["kind"],
+                        "metadata":{"name":input["metadata"]["name"],"namespace":input["metadata"]["namespace"],"uid":"role-uid","resourceVersion":"1"},
+                        "spec":{"rules":[{"resources":input["spec"]["rules"][0]["resources"],"verbs":input["spec"]["rules"][0]["verbs"],"resourceNames":null,"when":null}]}
+                    }));
+                    if index == 2 {
+                        request.respond(tiny_http::Response::empty(502)).unwrap();
+                        continue;
+                    }
+                    json!({"data":{"createRole":{"role":role}}})
+                } else {
+                    panic!("unexpected RBAC query {operation}");
+                };
+                request
+                    .respond(tiny_http::Response::from_string(response.to_string()))
+                    .unwrap();
+            }
+            writes
+        });
+        let client = graphql::Client::for_seed(
+            &endpoint,
+            credentials::Secret::new("synthetic".into()).unwrap(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let state = test_tempdir();
+        let attestation = json!({
+            "status":"operator-attested-not-server-verified",
+            "serverVerified":false,
+            "acknowledgedGroups":["system:group:readers"]
+        });
+        let identity =
+            json!({"endpoint":endpoint,"account":"operator","issuer":"https://issuer.example"});
+        let error = execute_v2_rbac_with_client(RbacExecution {
+            client: &client,
+            namespace: "shop",
+            requested: state.path(),
+            resume: false,
+            package: &package,
+            manifest_digest: None,
+            attestation: attestation.clone(),
+            identity: identity.clone(),
+        })
+        .unwrap_err();
+        assert_eq!(error.submission.as_deref(), Some("unknown"), "{error:?}");
+        assert_eq!(
+            error.progress.as_ref().unwrap()["resourceStatuses"][package.resources[0].path.clone()],
+            "mutation-in-progress"
+        );
+
+        let result = execute_v2_rbac_with_client(RbacExecution {
+            client: &client,
+            namespace: "shop",
+            requested: state.path(),
+            resume: true,
+            package: &package,
+            manifest_digest: None,
+            attestation,
+            identity,
+        })
+        .unwrap();
+        assert_eq!(
+            result["resources"][package.resources[0].path.clone()],
+            "observed-match"
+        );
+        assert_eq!(
+            result["resources"][package.resources[1].path.clone()],
+            "observed-match"
+        );
+        assert_eq!(
+            result["preexistingMatchingBindings"]["reader"],
+            json!(["legacy-readers"])
+        );
+        assert!(
+            result["roleCreationWarning"]
+                .as_str()
+                .unwrap()
+                .contains("not atomic")
+        );
+        assert_eq!(worker.join().unwrap(), vec!["Role", "RoleBinding"]);
     }
     #[test]
     fn repository_target_requires_exact_namespace_and_incarnation() {
@@ -2075,7 +2921,7 @@ credential_file={:?}
 
     #[test]
     fn observation_waits_for_v2_public_last_applied_revision() {
-        let (package, _) = v2_category_package(v2_fixture(), None).unwrap();
+        let (package, _) = v2_category_package(&v2_fixture(), None).unwrap();
         let record = &package.records[0];
         let (_, body) =
             bundle::document(&fs::read_to_string(package.root.path().join(&record.path)).unwrap())

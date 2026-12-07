@@ -17,64 +17,53 @@ integrity against those anchors, not publisher identity or signature validity.
 They do not prove compatibility with a deployed GitStore target.
 
 The v2 reader validates CategoryTaxonomy, Role and RoleBinding profiles within
-the bundle contract's limits. Category-only packages with no declared
-`requirements.groups` can be submitted and resumed using the seed-owned Git
-workspace and protected receipt. They require the explicitly selected alpha.12
-contract profile, exact GraphQL repository identity, branch-prefix and namespace
-checks, and server authorization of each Git push. The alpha.12 profile is
-operator-selected, not discovered from the deployment. GraphQL identity and
-the independently configured Git endpoint are not cryptographically bound.
-Each batch is observed through public category reads before dependent batches
-proceed. This is not deployment qualification; admission and readiness remain
-unverified.
+the bundle contract's limits. Category-only packages continue through the
+seed-owned Git workspace and protected receipt. They require the explicitly
+selected alpha.12 contract profile, exact GraphQL repository identity,
+branch-prefix and namespace checks, and server authorization of each Git push.
+The alpha.12 profile is operator-selected, not discovered from the deployment.
+GraphQL identity and the independently configured Git endpoint are not
+cryptographically bound. Each batch is observed through public category reads
+before dependent batches proceed.
 
-Role and RoleBinding resources, or any package with nonempty
-`requirements.groups`, remain fail-closed before writes. This is not a claim
-that the CLI must prove the caller belongs to a bundle-required group: public
-RBAC mutations authorize each request as the actual authenticated principal.
-The unresolved prerequisite is target-side resolution of RoleBinding
-subjects. The public API has no authoritative, complete query that verifies an
-arbitrary Group subject exists, maps through a trusted identity provider and
-has the membership required by the bundle. `Actor.groups` is profile data for
-the selected actor, not a Group catalog or proof of the caller's identity.
-`accessReview` with omitted groups resolves a selected actor's trusted profile;
-explicitly supplied groups are hypothetical. Neither proves Group subject
-resolution. The CLI has no RBAC conflict/readback/receipt path. Creating a
-Role can activate existing unresolved RoleBindings, so Role-only packages
-need more than a client-side conflict query: the mutation must atomically
-reject unresolved bindings that reference the Role. No RBAC writes are
-attempted.
+V2 Role/RoleBinding packages use the public GraphQL `role`, `roleBinding`,
+`roleBindings`, `createRole` and `createRoleBinding` operations. The released
+alpha.12 schema has these operations at immutable source revision
+[`66d9b3c13eacbed1b8487c8d4c6b0173b4cbcad2`](https://github.com/gitstore-dev/GitStore/blob/66d9b3c13eacbed1b8487c8d4c6b0173b4cbcad2/shared/schemas/admin/rbac.graphqls).
+The CLI probes the selected deployment through those public reads and lets
+server authorization govern each request; it does not add a generic capability
+profile or claim compatibility with every deployment. RBAC-only imports need a
+selected GraphQL context and namespace, not Git selectors or the category
+alpha.12 profile.
 
-The released alpha.12 public schema already exposes `roles`,
-`roleBindings`, `createRole` and `createRoleBinding` at immutable source
-revision
-[`66d9b3c13eacbed1b8487b8c4d6b0173b4cbcad2`](https://github.com/gitstore-dev/GitStore/blob/66d9b3c13eacbed1b8487b8c4d6b0173b4cbcad2/shared/schemas/admin/rbac.graphqls).
-The CLI need not add a generic RBAC capability profile to try those public
-operations; an unsupported-field or authorization error from a preflight query
-can fail before a mutation. That does not close the Role activation race:
-`createRole` does not accept a client-supplied policy revision or reject
-unresolved RoleBindings as part of its conditional write.
+Every distinct identifier in `requirements.groups` must be acknowledged
+exactly once with repeatable `--attest-group <identifier>` options before any
+write. The result labels this `operator-attested-not-server-verified`; the
+operator is asserting that the existing group mapping and membership were
+reviewed. The CLI does not discover, create or enroll Groups, infer caller
+membership, or claim server verification. `Actor.groups` is profile data for a
+selected actor, not a Group catalog or proof of caller identity. Explicit
+`accessReview` groups are hypothetical and are not used as membership evidence.
+Public RBAC mutations authorize each request as the actual authenticated
+GraphQL principal.
 
-The minimum upstream prerequisite is an authoritative Group-subject
-resolution result (trusted provider mapping, effective membership evidence and
-completeness/revision semantics), plus an atomic Role-create guard for
-unresolved bindings (or rejection of bindings whose Role does not yet exist).
-The CLI can then use the existing public mutations, rely on their per-request
-authorization, and re-read after conflicts. A self-principal endpoint or
-generic capability profile is not a substitute for these invariants.
+Roles are submitted before dependent RoleBindings. Before the first write, the
+CLI lists RoleBindings in the target namespace and records existing bindings
+that refer to each imported Role. This is informational, not an atomic guard:
+Role creation follows normal GitStore semantics, and a concurrently created
+unresolved binding may begin matching. The result and any partial-error
+progress report that caveat and the pre-existing names.
 
-An operator-declared Group could only replace server resolution if the seed
-contract explicitly permits unverified operator attestations. The CLI would
-need an exact acknowledgement for every required Group, report
-`operator-attested-not-server-verified`, and warn that identity-provider
-mapping and membership are not checked. The current approved contract remains
-fail-closed; the CLI does not implement this override or enroll groups.
-At GitStore source revision
-[`3776562a35bca3c1a79ae18570d5c55ec8150b92`](https://github.com/gitstore-dev/GitStore/tree/3776562a35bca3c1a79ae18570d5c55ec8150b92),
-the mutation resolver authorizes each write against the request principal;
-`accessReview` remains reviewer-authorized. The public user schema exposes
-actor lookup, not a current-caller or Group-resolution operation. This source
-snapshot is not a deployed-release support claim.
+RBAC execution uses a separate protected `rbac-v2` receipt. It records
+per-resource states before mutations, observes exact public readback and
+resumes without blindly retrying uncertain mutations. Existing matching
+resources are reported; same-name differences stop the import. An unresolved
+mutation remains uncertain until a public read reconciles it. Transport
+acceptance and public readback do not establish terminal admission or
+readiness. Mixed bundles complete category submission before RBAC submission;
+failures preserve both receipts and return machine-readable partial progress.
+The RBAC mutation resolver authorizes each write against its actual request
+principal. No claim is made that GraphQL and Git identities are bound.
 
 The bundle's `requirements.groups` are generic subject identifiers, not a
 caller-membership claim or a dataset-specific allowlist. Do not normalize
@@ -174,11 +163,12 @@ entry; retry uses a fresh temporary file. No executable package content runs.
 
 V1 and v2 category submission inputs are a selected context, namespace,
 repository and branch plus explicit `--author-name` and `--author-email`.
-V2 local planning needs only a selected CLI context and bundle source; it does not
-use target selectors, author identity, or target credentials.
-`--state-dir` is for v1 and category-only v2 execution; `--dry-run` supports v1
-target-read preview or a partial v2 local plan; `--resume` supports v1 and
-category-only v2 receipts, but not RBAC v2,
+V2 RBAC-only imports require a selected GraphQL context and namespace, an
+absolute `--state-dir`, and exact `--attest-group` acknowledgements for every
+required Group; they do not require Git selectors or author identity.
+V2 local planning needs only a selected CLI context and bundle source.
+`--state-dir` and `--resume` support v1, v2 category and v2 RBAC receipts;
+`--dry-run` supports v1 target-read preview or a partial v2 local plan.
 `--batch-size` (default 100, max 500), and `--batch-bytes` (default
 4 MiB, max 8 MiB). Each accepted push contains at most one bounded batch.
 Namespace-free source bytes and parent-first inventory order are preserved.
@@ -220,8 +210,9 @@ or receipt/worktree changes. V2 dry-run reports only verified package inventory,
 per-resource digests/dependencies and bounded batch boundaries; target comparison
 is explicitly not performed. It is partial, does not establish import safety,
 and creates no receipt or state directory or GitStore requests. Actual v2
-category-only submission performs the v1-style target reads, exact conflict
-checks and durable receipt workflow; it does not submit RBAC resources or
-packages with group requirements. Downloads and extraction use owned, bounded
+category submission performs the v1-style target reads, exact conflict checks
+and durable Git receipt workflow. RBAC writes use public GraphQL reads,
+mutations, exact conflict checks and a separate resumable receipt; required
+Groups remain operator-attested and unverified. Downloads and extraction use owned, bounded
 staging; no scripts, hooks, media, LFS or executable package content are
 permitted.

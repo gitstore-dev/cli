@@ -326,7 +326,20 @@ fn response_error(body: &Value) -> Error {
         .flatten()
         .filter_map(|e| e["extensions"]["code"].as_str())
         .collect();
-    let mut error = if codes
+    let mut error = if codes.contains(&"RBAC_COMMIT_OUTCOME_UNKNOWN") {
+        Error::remote("RBAC commit outcome is unknown; inspect the target before retrying")
+            .uncertain()
+    } else if codes.contains(&"RBAC_PROJECTION_PENDING") {
+        Error::remote(
+            "RBAC commit may have succeeded but projection is pending; inspect before retrying",
+        )
+        .uncertain()
+    } else if codes
+        .iter()
+        .any(|c| matches!(*c, "RBAC_GIT_CONFLICT" | "CONFLICT" | "ALREADY_EXISTS"))
+    {
+        Error::new(5, "CONFLICT", "GraphQL conflict")
+    } else if codes
         .iter()
         .any(|c| matches!(*c, "FORBIDDEN" | "UNAUTHORIZED" | "UNAUTHENTICATED"))
     {
@@ -348,4 +361,51 @@ fn response_error(body: &Value) -> Error {
     };
     error.stage = "graphql";
     error
+}
+
+pub(crate) fn definite_mutation_rejection(body: &Value) -> bool {
+    body["errors"].as_array().is_some_and(|errors| {
+        errors.iter().any(|error| {
+            matches!(
+                error["extensions"]["code"].as_str(),
+                Some(
+                    "FORBIDDEN"
+                        | "UNAUTHORIZED"
+                        | "UNAUTHENTICATED"
+                        | "NOT_FOUND"
+                        | "CONFLICT"
+                        | "ALREADY_EXISTS"
+                        | "RBAC_GIT_CONFLICT"
+                        | "GRAPHQL_VALIDATION_FAILED"
+                        | "GRAPHQL_PARSE_FAILED"
+                )
+            )
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_rbac_conflicts_as_rejections_but_keeps_unknown_commits_uncertain() {
+        let conflict = json!({"errors":[{"extensions":{"code":"RBAC_GIT_CONFLICT"}}]});
+        assert!(definite_mutation_rejection(&conflict));
+        assert_eq!(response_error(&conflict).code, "CONFLICT");
+
+        let unknown = json!({"errors":[{"extensions":{"code":"RBAC_COMMIT_OUTCOME_UNKNOWN"}}]});
+        assert!(!definite_mutation_rejection(&unknown));
+        assert_eq!(
+            response_error(&unknown).submission.as_deref(),
+            Some("unknown")
+        );
+
+        let pending = json!({"errors":[{"extensions":{"code":"RBAC_PROJECTION_PENDING"}}]});
+        assert!(!definite_mutation_rejection(&pending));
+        assert_eq!(
+            response_error(&pending).submission.as_deref(),
+            Some("unknown")
+        );
+    }
 }

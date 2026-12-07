@@ -60,24 +60,27 @@ receipt, observes both resources and verifies only the unaccepted batch is
 pushed. This is simulated contract evidence, not a live GitStore deployment
 test.
 
-Role/RoleBinding packages and any package with nonempty `requirements.groups`
-remain fail-closed before target writes. Merged GitStore group semantics do not
-provide an authoritative Group-subject resolution/membership query. This does
-not block server-authorized mutations because the CLI must not substitute a
-caller-membership check for per-request authorization. The released alpha.12
-GraphQL schema already exposes `roles`, `roleBindings`, `createRole` and
-`createRoleBinding`; target operations can be probed directly and do not need a
-generic RBAC capability profile. The CLI has no RBAC mutation, conflict/
-readback or receipt path. Role-only writes also remain blocked: creating a
-Role can activate existing unresolved RoleBindings, and the public mutation
-does not atomically reject such references. A client-side list is subject to a
-race. The opt-in
-`seed_images::future_data_v2_group_contract_bundle_is_consumable` test passed
-against the generated v0.2.0 data fixture (archive SHA-256
-`1836d8903b4bbabff432c0050feb1c3db2378e084784871f2ab7c4b2357e2a4f`): the CLI
-accepts `system:group:demo-readers` as a group identifier but does not remove
-the RBAC submission gate. This is bundle-consumer evidence only, not a
-publishable artifact or target-authorization test.
+V2 Role/RoleBinding imports use the public GraphQL reads and create mutations.
+They require exact operator acknowledgement for every declared Group and
+report that trust as `operator-attested-not-server-verified`; the CLI does not
+create Groups or claim server-verified membership. Before role creation, the
+CLI records pre-existing bindings that refer to that Role. This is not atomic:
+concurrent unresolved bindings can become effective, and the CLI reports the
+caveat. Mutations are ordered by bundle dependencies, saved in a protected
+per-resource receipt, read back publicly and resumed without blind retries.
+The controlled
+`seed::tests::rbac_submission_resumes_lost_role_reply_without_duplicate_mutation`
+test simulates a lost Role mutation response, reconciles it from a public read,
+then submits the dependent RoleBinding exactly once. It also verifies pre-
+existing binding reporting and the concurrency warning. This is simulated
+contract evidence, not live target authorization or deployment support.
+
+The opt-in
+`seed_images::future_data_v2_group_contract_bundle_is_consumable` test previously
+passed against generated v0.2.0 fixture bytes (archive SHA-256
+`1836d8903b4bbabff432c0050feb1c3db2378e084784871f2ab7c4b2357e2a4f`); that
+validates bundle consumption only. The separate current fixture archive was
+not available at its recorded path during this implementation session.
 
 The actual GHCR OCI acquisition test also passed:
 
@@ -90,16 +93,11 @@ corresponding archive content, including the RBAC artifact. This is registry
 and artifact verification only; it is not deployed-target compatibility or
 authorization evidence.
 
-The v2 RBAC demo remains an explicit access-grant opt-in, not part of category
-seeding. The actual Group-subject existence, trusted provider mapping and
-membership cannot be authoritatively verified through current public GraphQL.
-Role creation additionally needs conflict checks because it can activate
-existing unresolved RoleBindings. The smallest upstream safety changes are an
-authoritative Group-resolution result with trusted mapping and membership/
-revision evidence, and a server-side atomic guard against role activation of
-unresolved bindings (or rejection of bindings before their Role exists). The
-schema is public, but no live target mutation was tested. No RBAC writes or
-deployed-target support are claimed.
+The RBAC package is an explicit access-grant opt-in, not selected by the
+category default. The public API does not authoritatively verify Group
+existence, trusted-provider mapping or membership; this path relies only on the
+operator's unverified attestation and actual per-request server authorization.
+No live target mutation was tested, and no deployed-target support is claimed.
 
 ## Dependency decision
 
