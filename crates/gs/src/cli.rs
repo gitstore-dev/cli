@@ -369,14 +369,16 @@ pub struct SeedArgs {
     /// Absolute private directory retaining the receipt and owned Git objects.
     #[arg(long, required_unless_present = "dry_run")]
     pub state_dir: Option<PathBuf>,
-    /// Preview v1 packages only; v2 dry-runs fail closed until target support is qualified.
+    /// Preview a verified bundle without writing; v2 previews do not inspect the target.
     #[arg(long)]
     pub dry_run: bool,
     #[arg(long, requires = "state_dir", conflicts_with = "dry_run")]
     pub resume: bool,
-    #[arg(long)]
+    /// Required for v1 target reads/submission; unused by a v2 local preview.
+    #[arg(long, default_value = "")]
     pub author_name: String,
-    #[arg(long)]
+    /// Required for v1 target reads/submission; unused by a v2 local preview.
+    #[arg(long, default_value = "")]
     pub author_email: String,
     #[arg(long, default_value_t=100, value_parser=clap::value_parser!(u16).range(1..=500))]
     pub batch_size: u16,
@@ -457,15 +459,6 @@ impl Cli {
             && !(matches!(self.command, Command::Seed(_)) && self.wait.as_deref() == Some("none"))
         {
             return Err(Error::unsupported("DEP-004"));
-        }
-        if let Command::Seed(args) = &self.command
-            && args.dry_run
-            && args.package.is_none()
-            && args.archive.is_none()
-        {
-            return Err(Error::unsupported(
-                "v2 seed dry-run is unsupported until deployment-qualified target support, target capability and permission evidence, authoritative GraphQL/Git principal binding, and conflict checks are available; RBAC also requires trusted group mapping",
-            ));
         }
         for s in [
             &self.context,

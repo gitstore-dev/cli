@@ -7,8 +7,9 @@ available when a v1 package or archive is explicitly selected. Neither format
 requires a daemon or external Git/ORAS/Python executable. Data and executable
 helpers are never embedded in the CLI or core services.
 
-Use a provisioned, empty repository and a namespace containing no categories.
-Configure the independent public GraphQL and Git endpoints and credentials as in
+For the v1 target-read preview and submission, use a provisioned, empty
+repository and a namespace containing no categories. Configure the independent
+public GraphQL and Git endpoints and credentials as in
 [configuration](configuration.md). The target must implement the explicitly
 selected `gitstore-alpha12-2026-11-26` contract profile, including repository-scoped
 namespace inference. Setting this profile is an operator assertion about that
@@ -21,6 +22,13 @@ gs --context demo --namespace demo --repository catalog --ref main seed \
   --package ghcr.io/gitstore-dev/data:0.1.0-starter \
   --author-name 'Demo Operator' --author-email 'operator@example.com' \
   --dry-run -o json
+```
+
+For a local v2 plan, no target selectors, author identity, GitStore credentials,
+or target capability assertion are used:
+
+```sh
+gs --context demo seed --dry-run -o json
 ```
 
 **The v2 category starter is the default:** 266 categories across Gift Cards,
@@ -46,13 +54,15 @@ does not identify the authenticated current actor or prove authoritative group
 mapping, and source-level schema evidence does not establish support in a live
 deployment.
 
-V2 acquisition and bundle validation are implemented, but v2 target submission
-and dry-run are currently unsupported. A default v2 `--dry-run` returns
-`UNSUPPORTED` (exit 6) before acquisition; an explicit v2 package or archive is validated
-before the target preflight returns `UNSUPPORTED`. Both paths produce no
-success-shaped `SeedResult` and perform no target writes. `--dry-run` remains
-available for explicitly selected v1 bundles. Do not treat successful artifact
-validation as deployed-target qualification.
+V2 acquisition, bundle validation, and local plan-only dry-run are implemented.
+A v2 `--dry-run` reports the verified resource inventory, digests, dependencies,
+and bounded batch plan without querying GitStore or creating a receipt. It marks
+target comparison, capability, identity binding, and permission review as
+unverified or not performed; it does not report conflicts as clear or claim
+groups as caller membership. V2 target submission remains fail-closed and returns
+`UNSUPPORTED` (exit 6) before any target write. Do not treat artifact validation
+or a local plan as deployed-target qualification. JSON/YAML include full
+resource and batch details up to 16 MiB; table output gives a bounded summary.
 
 The existing v1 reader and reviewed v0.1.0 pins remain usable explicitly. Select
 `ghcr.io/gitstore-dev/data:0.1.0-starter` with `--package`, or use
@@ -78,8 +88,8 @@ or an explicit `registry/repository@sha256:<approved-digest>` reference. The
 reader validates the v1 or v2 envelope and its declared selection rather than
 assuming a format from the dataset name. The tag is resolved once and compared
 with its trust anchor. Resume fetches the immutable digest, so moving a tag
-cannot change an interrupted import. The example above uses v1 because only v1
-dry-run is currently supported.
+cannot change an interrupted import. The example above uses v1 because it
+demonstrates target-read conflict checks; the v2 dry-run is a local plan only.
 
 Registry access is anonymous unless `--registry-credentials /absolute/credentials.json`
 is explicitly supplied. This is an opt-in protected-file input, not a credential
@@ -146,7 +156,8 @@ state directory until you no longer need resume/revalidation evidence.
 The v2 category full artifact can be selected with
 `--selection full` (default registry reference) or an explicit
 `--package ghcr.io/gitstore-dev/category:0.2.0-full`. It contains 64,292
-categories and 26 roots, but target submission and dry-run remain unsupported.
+categories and 26 roots. Dry-run produces a local resource/batch plan; target
+submission remains unsupported.
 For explicit v1 compatibility, select
 `--package ghcr.io/gitstore-dev/data:0.1.0-full --selection full`. The v1 full
 import is bounded functionality, not full-taxonomy ingestion performance
@@ -161,9 +172,10 @@ it and select a fresh empty directory. A completed receipt remains resumable.
 
 ## Interpret results
 
-For supported v1 imports, `SeedResult` uses the normal v2 JSON/YAML envelope or
-a human table; progress goes to stderr. V2 target operations fail with
-`UNSUPPORTED` (exit 6) and emit no `SeedResult`. `submission: accepted` means
+V1 imports and v2 plan-only dry-runs use the normal `SeedResult` envelope;
+progress goes to stderr. V2 target submission fails with `UNSUPPORTED` (exit 6)
+and emits no result. A v2 dry-run reports `submission: not-submitted` and
+`targetComparison: not-performed`. For v1, `submission: accepted` means
 Git accepted the planned ref updates.
 `materialization: observed` means public categories match their expected source
 revision, desired content and retained UID; this observation gates dependent
