@@ -60,7 +60,7 @@ pub enum Format {
 }
 #[derive(Subcommand)]
 pub enum Command {
-    /// Import the verified v0.1.0 category dataset through bounded Git pushes.
+    /// Import a verified v2 category bundle, or an explicitly selected legacy v1 bundle.
     Seed(SeedArgs),
     /// Generate a shell completion script without accessing configuration.
     Completion {
@@ -338,12 +338,13 @@ pub struct CreateArgs {
 }
 #[derive(Args)]
 pub struct SeedArgs {
+    /// Selects the default v2 category bundle; for v1, selects starter or full.
     #[arg(long, default_value="starter", value_parser=["starter", "full"])]
     pub selection: String,
-    /// Use a local archive instead of accessing an OCI registry.
+    /// Use a local v1 or v2 archive; its format is detected from the validated envelope.
     #[arg(long)]
     pub archive: Option<PathBuf>,
-    /// OCI reference; defaults to the reviewed v0.1.0 selection in GHCR.
+    /// Optional OCI reference; otherwise uses the v2 category bundle selected by --selection.
     #[arg(long, conflicts_with = "archive")]
     pub package: Option<String>,
     /// Approved SHA-256 manifest identity for an artifact outside the reviewed release.
@@ -368,6 +369,7 @@ pub struct SeedArgs {
     /// Absolute private directory retaining the receipt and owned Git objects.
     #[arg(long, required_unless_present = "dry_run")]
     pub state_dir: Option<PathBuf>,
+    /// Preview v1 packages only; v2 dry-runs fail closed until target support is qualified.
     #[arg(long)]
     pub dry_run: bool,
     #[arg(long, requires = "state_dir", conflicts_with = "dry_run")]
@@ -455,6 +457,15 @@ impl Cli {
             && !(matches!(self.command, Command::Seed(_)) && self.wait.as_deref() == Some("none"))
         {
             return Err(Error::unsupported("DEP-004"));
+        }
+        if let Command::Seed(args) = &self.command
+            && args.dry_run
+            && args.package.is_none()
+            && args.archive.is_none()
+        {
+            return Err(Error::unsupported(
+                "v2 seed dry-run is unsupported until deployment-qualified target support, target capability and permission evidence, authoritative GraphQL/Git principal binding, and conflict checks are available; RBAC also requires trusted group mapping",
+            ));
         }
         for s in [
             &self.context,

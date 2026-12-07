@@ -4,6 +4,68 @@ This source increment implements CLI #58 on top of merged seed PR #86, base
 `f43304736e9d2a42535ac1008f157624c7ced95f`. It is not a published CLI release.
 See the [command contract](../../contracts/seed.md) and [operator guide](../../seed.md).
 
+## v2 default and v1 compatibility (#88)
+
+The CLI now defaults to the v2 category starter reference
+`ghcr.io/gitstore-dev/category:0.2.0-starter`; its reviewed OCI manifest digest is
+`sha256:a7bc8853a68f616730422bc1b571046c3f7c589f5e358e60342c784a5569bc3d`.
+The separately pinned archive digest is
+`sha256:fe38f3b74f568421520e26d434f39023bef82946e09c93097fafdbb78371427a`.
+Archive and manifest digests are different identities. These pins verify bytes
+against reviewed trust anchors; they do not authenticate the publisher or
+establish signature provenance. The v1 category reader and
+v0.1.0 trust pins remain explicitly selectable with `--package` or `--archive`.
+With no package/archive, `--selection starter|full` resolves the corresponding
+v2 category default. Explicit v2 bundle selection is taken from its validated
+envelope; for v1, `--selection full` continues to select the full dataset.
+
+The focused CLI test passed with:
+
+```sh
+cargo test -p gs --test seed_cli
+```
+
+It verifies that the implicit default remains package-unset, that
+`--selection full` is preserved for source resolution, explicit v1 package and
+archive parsing, and that default v2 `--dry-run` fails with `UNSUPPORTED` and
+empty stdout before network/config access. The acquisition source tests resolve
+the package-unset starter/full choices to distinct v2 references and pinned
+identities. These checks do not make a digest authenticate its publisher or
+prove that a deployed target supports the package.
+The GitStore `v0.1.0-alpha.13` schema reference is source-level contract evidence
+only; it does not prove live compatibility.
+
+The bundle/source validation run downloaded all three published v0.2.0 archives
+from the release and passed
+`seed_images::published_v2_archives_verify_against_archive_not_manifest_digests`
+and `seed_bundle::tests::published_v020_archives_validate`. The local `seed_`
+unit-test suite passed 26 tests; four opt-in tests were ignored. The fixture
+source commit was `99dc78758964952d3c1b5f8b5caa7ab34dc3a558`. This verifies
+published artifact bytes and bundle validation, not live target compatibility
+or RBAC authorization.
+
+The v2 target gate remains fail-closed. For explicitly selected v2 content,
+target preflight returns `UNSUPPORTED` (exit 6) after verified acquisition and before
+submission/receipt creation; no successful `SeedResult` is produced. This is
+source-level/simulated target evidence, not live deployment verification.
+
+The actual GHCR OCI acquisition test also passed:
+
+```sh
+cargo test -p gs --lib --locked seed_source::tests::published_ghcr_selections_match_release_archives -- --ignored
+```
+
+It verified the three published v0.2.0 manifest/config/layer chains and
+corresponding archive content, including the RBAC artifact. This is registry
+and artifact verification only; it is not deployed-target compatibility or
+authorization evidence.
+
+The v2 RBAC demo remains an explicit access-grant opt-in, not part of category
+seeding. Current public GraphQL evidence does not establish the authenticated
+current principal required for permission review, nor authoritative
+identity-provider group existence/mapping. Those requirements remain fail-closed
+before writes. No deployed-target RBAC support is claimed.
+
 ## Dependency decision
 
 Use the maintained [ORAS Rust OCI client](https://oras.land/docs/client_libraries/rust/)

@@ -14,6 +14,7 @@ use oci_client::{
     secrets::RegistryAuth,
     transport,
 };
+use ring::digest::{Context, SHA256};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -32,10 +33,64 @@ use url::Url;
 const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const ARTIFACT: &str = "application/vnd.gitstore.seed.v1";
 const LAYER: &str = "application/vnd.gitstore.seed.v1.tar+gzip";
+const ARTIFACT_V2: &str = "application/vnd.gitstore.seed.v2";
+const LAYER_V2: &str = "application/vnd.gitstore.seed.v2.tar+gzip";
 const EMPTY: &str = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+const EMPTY_CONFIG: &[u8] = b"{}";
 const MAX_METADATA: usize = 1024 * 1024;
 const MAX_ARCHIVE: u64 = 128 * 1024 * 1024;
 const MAX_CACHE: u64 = 256 * 1024 * 1024;
+const DATA_SOURCE: &str = "https://github.com/gitstore-dev/data";
+const V2_REVISION: &str = "99dc78758964952d3c1b5f8b5caa7ab34dc3a558";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct V2Trust {
+    selection: &'static str,
+    dataset_version: &'static str,
+    archive: &'static str,
+    manifest: &'static str,
+    archive_bytes: u64,
+    manifest_bytes: usize,
+    registry: &'static str,
+    repository: &'static str,
+    reference: &'static str,
+}
+
+const V2_TRUST: &[V2Trust] = &[
+    V2Trust {
+        selection: "starter",
+        dataset_version: "0.2.0",
+        archive: "fe38f3b74f568421520e26d434f39023bef82946e09c93097fafdbb78371427a",
+        manifest: "a7bc8853a68f616730422bc1b571046c3f7c589f5e358e60342c784a5569bc3d",
+        archive_bytes: 58_853,
+        manifest_bytes: 940,
+        registry: "ghcr.io",
+        repository: "gitstore-dev/category",
+        reference: "0.2.0-starter",
+    },
+    V2Trust {
+        selection: "full",
+        dataset_version: "0.2.0",
+        archive: "df74b4dd23e3a0a5d1ce9154c94bc31118d00472f253c1ca5b00d8db9dc75e78",
+        manifest: "fdfdba42e5aaed8873bfdee84ca795a388d893eb11904735511fd876682ba1f4",
+        archive_bytes: 12_881_044,
+        manifest_bytes: 940,
+        registry: "ghcr.io",
+        repository: "gitstore-dev/category",
+        reference: "0.2.0-full",
+    },
+    V2Trust {
+        selection: "demo",
+        dataset_version: "0.1.0",
+        archive: "dd4e3da88d95b32a22b079cea6e57a7743a7bd789c51879c3e2ea41e1060a94a",
+        manifest: "2824dfd4bef2432aa0e0a83e74c733811af1f9a56206dabd1dfd3eb684b6f6ce",
+        archive_bytes: 1_798,
+        manifest_bytes: 936,
+        registry: "ghcr.io",
+        repository: "gitstore-dev/rbac",
+        reference: "0.2.0-demo",
+    },
+];
 
 fn io<T>(r: std::io::Result<T>) -> Result<T> {
     r.map_err(|_| Error::usage("Cannot access private seed acquisition files"))
@@ -358,6 +413,238 @@ struct Envelope {
     source: String,
     revision: String,
 }
+
+/// Keep generic v2 data structurally separate so callers cannot accidentally
+/// hand it to the v1 category submission path.
+pub enum AcquiredPackage {
+    V1(Package),
+    V2 {
+        package: bundle::V2Package,
+        manifest_digest: Option<String>,
+    },
+}
+
+fn v2_trust_for_archive(digest_value: &str) -> Option<&'static V2Trust> {
+    V2_TRUST
+        .iter()
+        .find(|trust| digest_value == format!("sha256:{}", trust.archive))
+}
+fn default_v2_trust(selection: &str) -> Result<&'static V2Trust> {
+    V2_TRUST
+        .iter()
+        .find(|trust| trust.selection == selection)
+        .ok_or_else(|| Error::usage("Select starter, full, or demo"))
+}
+fn default_v2_reference(trust: &V2Trust) -> String {
+    format!(
+        "{}/{}:{}",
+        trust.registry, trust.repository, trust.reference
+    )
+}
+
+fn v2_trust_for_manifest(digest_value: &str) -> Option<&'static V2Trust> {
+    V2_TRUST
+        .iter()
+        .find(|trust| digest_value == format!("sha256:{}", trust.manifest))
+}
+
+fn v2_trust_for_reference(reference: &Reference) -> Option<&'static V2Trust> {
+    let registry = reference.registry();
+    let repository = reference.repository();
+    let tag = reference.tag().unwrap_or_default();
+    V2_TRUST.iter().find(|trust| {
+        registry == trust.registry && repository == trust.repository && tag == trust.reference
+    })
+}
+
+fn reviewed_v1_manifest_digest(archive_digest: &str, selection: &str) -> Option<String> {
+    let (archive, manifest, _) = bundle::identities(selection).ok()?;
+    (archive_digest == format!("sha256:{archive}")).then(|| format!("sha256:{manifest}"))
+}
+
+fn verify_empty_config(config: &Value) -> Result<()> {
+    check(
+        format!("sha256:{}", bundle::hash(EMPTY_CONFIG)) == EMPTY,
+        "invalid empty OCI config identity",
+    )?;
+    check(
+        config
+            == &serde_json::json!({"mediaType":"application/vnd.oci.empty.v1+json","digest":EMPTY,"size":2}),
+        "invalid empty OCI config",
+    )
+}
+
+fn v2_envelope(bytes: &[u8], expected: &str) -> Result<Envelope> {
+    check(
+        bytes.len() <= MAX_METADATA && format!("sha256:{}", bundle::hash(bytes)) == expected,
+        "OCI manifest digest or size mismatch",
+    )?;
+    let manifest_len = bytes.len();
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::usage("Invalid OCI JSON encoding"))?;
+    let m = input::bounded_json(text, MAX_METADATA)?;
+    let exact = |v: &Value, names: &[&str]| {
+        v.as_object()
+            .is_some_and(|o| o.len() == names.len() && names.iter().all(|n| o.contains_key(*n)))
+    };
+    if m["schemaVersion"] != 2 || m["mediaType"] != MANIFEST || m["artifactType"] != ARTIFACT_V2 {
+        return Err(Error::unsupported("gitstore.seed/v2 OCI artifact manifest"));
+    }
+    check(
+        exact(
+            &m,
+            &[
+                "schemaVersion",
+                "mediaType",
+                "artifactType",
+                "config",
+                "layers",
+                "annotations",
+            ],
+        ),
+        "unknown OCI envelope fields",
+    )?;
+    verify_empty_config(&m["config"])?;
+    let layers = m["layers"]
+        .as_array()
+        .filter(|v| v.len() == 1)
+        .ok_or_else(|| Error::usage("Seed artifact requires exactly one layer"))?;
+    let layer = &layers[0];
+    check(
+        exact(layer, &["mediaType", "digest", "size", "annotations"])
+            && layer["mediaType"] == LAYER_V2
+            && layer["annotations"]
+                == serde_json::json!({"org.opencontainers.image.title":"seed.tar.gz"}),
+        "unsupported OCI layer",
+    )?;
+    let identity = layer["digest"]
+        .as_str()
+        .ok_or_else(|| Error::usage("Missing layer digest"))?;
+    digest(identity)?;
+    let bytes = layer["size"]
+        .as_u64()
+        .filter(|n| *n > 0 && *n <= MAX_ARCHIVE)
+        .ok_or_else(|| Error::usage("Invalid OCI layer size"))?;
+    let a = &m["annotations"];
+    check(
+        exact(
+            a,
+            &[
+                "dev.gitstore.seed.selection",
+                "org.opencontainers.image.licenses",
+                "org.opencontainers.image.revision",
+                "org.opencontainers.image.source",
+                "org.opencontainers.image.version",
+            ],
+        ) && a["org.opencontainers.image.licenses"] == "MIT"
+            && a["org.opencontainers.image.source"] == DATA_SOURCE,
+        "OCI selection or attribution differs",
+    )?;
+    let version = a["org.opencontainers.image.version"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| Error::usage("Missing OCI dataset version"))?
+        .to_owned();
+    let selection = a["dev.gitstore.seed.selection"]
+        .as_str()
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        .ok_or_else(|| Error::usage("Missing OCI selection"))?;
+    let revision = a["org.opencontainers.image.revision"]
+        .as_str()
+        .filter(|v| {
+            v.len() == 40
+                && v.bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        })
+        .ok_or_else(|| Error::usage("Invalid OCI source revision"))?;
+    let identity = identity.to_owned();
+    if let Some(trust) = v2_trust_for_manifest(expected) {
+        check(
+            bytes == trust.archive_bytes
+                && identity == format!("sha256:{}", trust.archive)
+                && version == trust.dataset_version
+                && selection == trust.selection
+                && revision == V2_REVISION
+                && manifest_len == trust.manifest_bytes,
+            "OCI manifest differs from reviewed v0.2.0 descriptor chain",
+        )?;
+    }
+    Ok(Envelope {
+        layer: identity,
+        bytes,
+        version,
+        source: DATA_SOURCE.into(),
+        revision: revision.into(),
+    })
+}
+
+fn file_digest(path: &Path, end: Instant) -> Result<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = io(fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path))?;
+    check(
+        io(file.metadata())?.is_file(),
+        "archive must be an ordinary file",
+    )?;
+    let mut hasher = Context::new(&SHA256);
+    let mut total = 0u64;
+    let mut chunk = [0u8; 65536];
+    loop {
+        deadline(end)?;
+        let count = io(file.read(&mut chunk))?;
+        if count == 0 {
+            break;
+        }
+        total += count as u64;
+        check(total <= MAX_ARCHIVE, "compressed size exceeds limit")?;
+        hasher.update(&chunk[..count]);
+    }
+    Ok(format!(
+        "sha256:{}",
+        hasher
+            .finish()
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    ))
+}
+
+fn detect_reviewed_v2_archive(path: &Path, end: Instant) -> Result<Option<String>> {
+    let size = io(fs::metadata(path))?.len();
+    if V2_TRUST.iter().any(|trust| trust.archive_bytes == size) {
+        let actual = file_digest(path, end)?;
+        return Ok(V2_TRUST
+            .iter()
+            .find(|trust| {
+                trust.archive_bytes == size && actual == format!("sha256:{}", trust.archive)
+            })
+            .map(|_| actual));
+    }
+    Ok(None)
+}
+
+fn verify_v2_archive(path: &Path, expected: &str, end: Instant) -> Result<AcquiredPackage> {
+    let package = bundle::verify_v2(path, digest(expected)?, end)?;
+    if let Some(trust) = v2_trust_for_archive(expected) {
+        check(
+            package.selection == trust.selection
+                && package.version == trust.dataset_version
+                && io(fs::metadata(path))?.len() == trust.archive_bytes,
+            "archive differs from reviewed v0.2.0 bundle identity",
+        )?;
+    }
+    Ok(AcquiredPackage::V2 {
+        package,
+        manifest_digest: None,
+    })
+}
 fn envelope(bytes: &[u8], expected: &str, selection: &str) -> Result<Envelope> {
     check(
         bytes.len() <= MAX_METADATA && format!("sha256:{}", bundle::hash(bytes)) == expected,
@@ -386,11 +673,7 @@ fn envelope(bytes: &[u8], expected: &str, selection: &str) -> Result<Envelope> {
         ),
         "unknown OCI envelope fields",
     )?;
-    check(
-        m["config"]
-            == serde_json::json!({"mediaType":"application/vnd.oci.empty.v1+json","digest":EMPTY,"size":2}),
-        "invalid empty OCI config",
-    )?;
+    verify_empty_config(&m["config"])?;
     let layers = m["layers"]
         .as_array()
         .filter(|v| v.len() == 1)
@@ -482,28 +765,46 @@ async fn blob(
     check(total == size, "OCI blob size differs from descriptor")?;
     io(file.flush())
 }
-/// Acquire and verify content without mutating any GitStore target.
-pub fn acquire(args: &SeedArgs, end: Instant) -> Result<Package> {
-    let (known_archive, known_manifest, _) = bundle::identities(&args.selection)?;
+/// Acquire and verify content without mutating any GitStore target. The result
+/// type keeps generic v2 resources separate from the legacy v1 submitter.
+pub fn acquire(args: &SeedArgs, end: Instant) -> Result<AcquiredPackage> {
     if let Some(path) = &args.archive {
-        let expected = args
-            .expected_archive_digest
-            .clone()
-            .unwrap_or_else(|| format!("sha256:{known_archive}"));
-        let mut package = bundle::verify(path, digest(&expected)?, &args.selection, end)?;
-        if expected == format!("sha256:{known_archive}") {
-            package.manifest_digest = Some(format!("sha256:{known_manifest}"));
-        }
-        return Ok(package);
+        let candidate = match &args.expected_archive_digest {
+            Some(value) => Some(value.clone()),
+            None => detect_reviewed_v2_archive(path, end)?,
+        };
+        let expected = match candidate {
+            Some(candidate) => candidate,
+            None => format!("sha256:{}", bundle::identities(&args.selection)?.0),
+        };
+        let expected_hex = digest(&expected)?;
+        return match bundle::archive_format(path, expected_hex, end)?.as_str() {
+            "gitstore.seed/v2" => verify_v2_archive(path, &expected, end),
+            "gitstore.seed/v1" => {
+                let mut package = bundle::verify(path, expected_hex, &args.selection, end)?;
+                package.manifest_digest =
+                    reviewed_v1_manifest_digest(&package.archive_digest, &args.selection);
+                Ok(AcquiredPackage::V1(package))
+            }
+            _ => Err(Error::unsupported("seed package format")),
+        };
     }
     check(
         !args.offline || args.cache_dir.is_some(),
         "--offline requires --cache-dir or --archive",
     )?;
-    let text = args
-        .package
-        .clone()
-        .unwrap_or_else(|| format!("ghcr.io/gitstore-dev/data:0.1.0-{}", args.selection));
+    let selected_v2 = if args.package.is_none() {
+        Some(default_v2_trust(&args.selection)?)
+    } else {
+        None
+    };
+    let text = match args.package.as_deref() {
+        Some(package) => package.to_owned(),
+        None => {
+            let trust = selected_v2.expect("default v2 package has a reviewed selection");
+            default_v2_reference(trust)
+        }
+    };
     check(
         !text.contains("://")
             && text.split('/').count() >= 2
@@ -516,11 +817,20 @@ pub fn acquire(args: &SeedArgs, end: Instant) -> Result<Package> {
     let mut reference: Reference = text
         .parse()
         .map_err(|_| Error::usage("Invalid explicit OCI reference"))?;
-    let expected = args
+    let named_v2 = if args.package.is_none() {
+        selected_v2
+    } else {
+        v2_trust_for_reference(&reference)
+    };
+    let expected = match args
         .expected_manifest_digest
         .clone()
         .or_else(|| reference.digest().map(Into::into))
-        .unwrap_or_else(|| format!("sha256:{known_manifest}"));
+        .or_else(|| named_v2.map(|trust| format!("sha256:{}", trust.manifest)))
+    {
+        Some(expected) => expected,
+        None => format!("sha256:{}", bundle::identities(&args.selection)?.1),
+    };
     digest(&expected)?;
     check(
         reference.digest().is_none_or(|d| d == expected),
@@ -601,7 +911,16 @@ pub fn acquire(args: &SeedArgs, end: Instant) -> Result<Package> {
         check(reported == expected, "registry manifest identity differs")?;
         raw = bytes.to_vec();
     }
-    let e = envelope(&raw, &expected, &args.selection)?;
+    let raw_json = input::bounded_json(
+        std::str::from_utf8(&raw).map_err(|_| Error::usage("Invalid OCI JSON encoding"))?,
+        MAX_METADATA,
+    )?;
+    let v2 = raw_json["artifactType"] == ARTIFACT_V2;
+    let e = if v2 {
+        v2_envelope(&raw, &expected)?
+    } else {
+        envelope(&raw, &expected, &args.selection)?
+    };
     let cached_archive = cache
         .as_ref()
         .map(|c| c.path(&e.layer, "tar.gz"))
@@ -619,8 +938,19 @@ pub fn acquire(args: &SeedArgs, end: Instant) -> Result<Package> {
                 .store_auth_if_needed(reference.resolve_registry(), &auth)
                 .await;
             let config = stage.path().join("config.json");
-            blob(&client, &reference, EMPTY, 2, &config, end).await?;
-            check(io(fs::read(config))? == b"{}", "OCI config bytes differ")?;
+            blob(
+                &client,
+                &reference,
+                EMPTY,
+                EMPTY_CONFIG.len() as u64,
+                &config,
+                end,
+            )
+            .await?;
+            check(
+                io(fs::read(config))? == EMPTY_CONFIG,
+                "OCI config bytes differ",
+            )?;
             blob(&client, &reference, &e.layer, e.bytes, &archive_path, end).await
         })?;
         archive_path
@@ -629,18 +959,42 @@ pub fn acquire(args: &SeedArgs, end: Instant) -> Result<Package> {
         io(fs::metadata(&source))?.len() == e.bytes,
         "cached archive descriptor size differs",
     )?;
-    let mut package = bundle::verify(&source, digest(&e.layer)?, &args.selection, end)?;
-    check(
-        package.version == e.version,
-        "OCI and payload dataset versions differ",
-    )?;
-    let metadata = io(fs::read_to_string(package.root.path().join("bundle.json")))?;
-    let metadata = input::bounded_json(&metadata, 64 * 1024 * 1024)?;
-    check(
-        metadata["source"]["repository"] == e.source && metadata["source"]["commit"] == e.revision,
-        "OCI and payload source attribution differ",
-    )?;
-    package.manifest_digest = Some(expected.clone());
+    let package = if v2 {
+        let AcquiredPackage::V2 { package, .. } = verify_v2_archive(&source, &e.layer, end)? else {
+            unreachable!("v2 archive verification returns a v2 package")
+        };
+        check(
+            package.version == e.version
+                && package.selection == raw_json["annotations"]["dev.gitstore.seed.selection"],
+            "OCI and payload dataset identity differs",
+        )?;
+        let metadata = io(fs::read_to_string(package.root.path().join("bundle.json")))?;
+        let metadata = input::bounded_json(&metadata, 64 * 1024 * 1024)?;
+        check(
+            metadata["source"]["repository"] == e.source
+                && metadata["source"]["commit"] == e.revision,
+            "OCI and payload source attribution differ",
+        )?;
+        AcquiredPackage::V2 {
+            package,
+            manifest_digest: Some(expected.clone()),
+        }
+    } else {
+        let mut package = bundle::verify(&source, digest(&e.layer)?, &args.selection, end)?;
+        check(
+            package.version == e.version,
+            "OCI and payload dataset versions differ",
+        )?;
+        let metadata = io(fs::read_to_string(package.root.path().join("bundle.json")))?;
+        let metadata = input::bounded_json(&metadata, 64 * 1024 * 1024)?;
+        check(
+            metadata["source"]["repository"] == e.source
+                && metadata["source"]["commit"] == e.revision,
+            "OCI and payload source attribution differ",
+        )?;
+        package.manifest_digest = Some(expected.clone());
+        AcquiredPackage::V1(package)
+    };
     if let Some(cache) = cache {
         deadline(end)?;
         io(fs::write(&manifest_path, &raw))?;
@@ -656,6 +1010,7 @@ mod tests {
     use clap::Parser;
     use serde_json::json;
     use std::{
+        collections::BTreeMap,
         io::Cursor,
         os::unix::fs::PermissionsExt,
         sync::{
@@ -665,6 +1020,83 @@ mod tests {
         thread,
     };
     use tiny_http::{Header, Response, Server, StatusCode};
+
+    fn encoded(value: &Value) -> Vec<u8> {
+        format!("{}\n", serde_json::to_string_pretty(value).unwrap()).into_bytes()
+    }
+
+    fn v2_archive_fixture() -> Vec<u8> {
+        v2_archive_fixture_with(|_| {})
+    }
+
+    fn v2_archive_fixture_with(change: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let resource_path = "resources/catalog/root.md";
+        let resource = b"---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: CategoryTaxonomy\nmetadata:\n  name: root\nspec:\n  title: Root\n---\nRoot\n";
+        let resource_record = json!({
+            "path": resource_path,
+            "apiVersion": "catalog.gitstore.dev/v1beta1",
+            "kind": "CategoryTaxonomy",
+            "name": "root",
+            "bytes": resource.len(),
+            "sha256": bundle::hash(resource),
+            "depends_on": []
+        });
+        let records = Value::Array(vec![resource_record]);
+        let metadata = json!({
+            "format_version": 2,
+            "dataset_version": "1.2.3",
+            "selection": "fixture",
+            "inventory": records
+        });
+        let mut files = BTreeMap::from([
+            (
+                "LICENSE".to_owned(),
+                b"MIT License\nPermission is hereby granted\n".to_vec(),
+            ),
+            ("dataset.json".to_owned(), encoded(&metadata)),
+            (resource_path.to_owned(), resource.to_vec()),
+        ]);
+        let requirements = json!({
+            "resource_apis": ["catalog.gitstore.dev/v1beta1"],
+            "capabilities": ["repository-scoped-namespace-inference"],
+            "scope": "repository",
+            "namespace": "repository",
+            "groups": []
+        });
+        let files_inventory: Vec<_> = files
+            .iter()
+            .map(|(path, bytes)| {
+                json!({"path":path,"bytes":bytes.len(),"sha256":bundle::hash(bytes)})
+            })
+            .collect();
+        let mut manifest = json!({
+            "package_format": "gitstore.seed/v2",
+            "dataset": {"name":"fixture","version":"1.2.3","selection":"fixture","metadata":"dataset.json"},
+            "source": {"repository":DATA_SOURCE,"commit":V2_REVISION},
+            "requirements": requirements,
+            "resources": {
+                "resources": 1,
+                "manifest_bytes": resource.len(),
+                "inventory_sha256": bundle::hash(&encoded(&records))
+            },
+            "provenance": {"lock_sha256":"b".repeat(64)},
+            "licenses": ["LICENSE"],
+            "files": files_inventory,
+            "file_count": files.len() + 1,
+            "expanded_bytes": 0
+        });
+        change(&mut manifest);
+        let remaining_bytes: usize = files.values().map(Vec::len).sum();
+        loop {
+            let expanded = remaining_bytes + encoded(&manifest).len();
+            if manifest["expanded_bytes"] == expanded {
+                break;
+            }
+            manifest["expanded_bytes"] = json!(expanded);
+        }
+        files.insert("bundle.json".to_owned(), encoded(&manifest));
+        bundle::tests::archive(files)
+    }
 
     struct State {
         archive: Vec<u8>,
@@ -822,8 +1254,66 @@ mod tests {
             self.worker.take().unwrap().join().unwrap();
         }
     }
-    fn acquire_test(args: &SeedArgs) -> Result<Package> {
+    fn acquire_any_test(args: &SeedArgs) -> Result<AcquiredPackage> {
         acquire(args, Instant::now() + Duration::from_secs(8))
+    }
+    fn acquire_test(args: &SeedArgs) -> Result<Package> {
+        match acquire_any_test(args)? {
+            AcquiredPackage::V1(package) => Ok(package),
+            AcquiredPackage::V2 { .. } => Err(Error::unsupported("v2 package in v1 test helper")),
+        }
+    }
+    #[test]
+    fn same_size_unpinned_archive_is_not_a_reviewed_v2_archive() {
+        let root = bundle::temporary().unwrap();
+        let path = root.path().join("unreviewed.tar.gz");
+        let mut bytes = vec![0; V2_TRUST[2].archive_bytes as usize];
+        bytes[0] = 1;
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            detect_reviewed_v2_archive(&path, Instant::now() + Duration::from_secs(8)).unwrap(),
+            None
+        );
+        let registry = Registry::new();
+        let mut args = registry.args();
+        args.package = None;
+        args.archive = Some(path);
+        args.expected_archive_digest = None;
+        let error = match acquire_any_test(&args) {
+            Err(error) => error,
+            Ok(_) => panic!("unapproved archive must be rejected"),
+        };
+        assert!(
+            error.message.contains("archive checksum mismatch"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn approved_v2_archive_retains_profile_validation_error() {
+        let root = bundle::temporary().unwrap();
+        let path = root.path().join("invalid-v2.tar.gz");
+        let archive = v2_archive_fixture_with(|manifest| {
+            manifest["requirements"]["scope"] = json!("enterprise");
+        });
+        fs::write(&path, &archive).unwrap();
+        let registry = Registry::new();
+        let mut args = registry.args();
+        args.package = None;
+        args.archive = Some(path);
+        args.expected_archive_digest = Some(format!("sha256:{}", bundle::hash(&archive)));
+        let error = match acquire_any_test(&args) {
+            Err(error) => error,
+            Ok(_) => panic!("unsupported v2 scope must be rejected"),
+        };
+        assert!(
+            error
+                .message
+                .contains("unsupported capabilities or resource scope"),
+            "{}",
+            error.message
+        );
     }
     fn secret(root: &Path, registry: &Registry, password: &str) -> PathBuf {
         let path = root.join("credential.json");
@@ -866,6 +1356,129 @@ mod tests {
         .unwrap();
         assert!(acquire_test(&args).is_err());
     }
+    #[test]
+    fn v2_acquisition_keeps_registry_cache_offline_and_archive_inputs_separate_from_v1() {
+        let registry = Registry::new();
+        let archive = v2_archive_fixture();
+        let mut manifest = v2_manifest(&archive);
+        manifest["annotations"]["dev.gitstore.seed.selection"] = json!("fixture");
+        manifest["annotations"]["org.opencontainers.image.version"] = json!("1.2.3");
+        {
+            let mut state = registry.state.lock().unwrap();
+            state.archive = archive.clone();
+            state.manifest = serde_json::to_vec(&manifest).unwrap();
+        }
+
+        let root = bundle::temporary().unwrap();
+        let mut args = registry.args();
+        args.cache_dir = Some(root.path().join("cache"));
+        let AcquiredPackage::V2 {
+            package,
+            manifest_digest,
+        } = acquire_any_test(&args).unwrap()
+        else {
+            panic!("v2 artifact must not be interpreted by the v1 verifier")
+        };
+        assert_eq!(package.dataset, "fixture");
+        assert_eq!(package.selection, "fixture");
+        assert_eq!(package.resources.len(), 1);
+        assert_eq!(
+            package.archive_digest,
+            format!("sha256:{}", bundle::hash(&archive))
+        );
+        assert_eq!(
+            manifest_digest,
+            Some(format!(
+                "sha256:{}",
+                bundle::hash(&serde_json::to_vec(&manifest).unwrap())
+            ))
+        );
+
+        args.offline = true;
+        let request_count = registry.state.lock().unwrap().paths.len();
+        assert!(matches!(
+            acquire_any_test(&args).unwrap(),
+            AcquiredPackage::V2 { .. }
+        ));
+        assert_eq!(
+            registry.state.lock().unwrap().paths.len(),
+            request_count,
+            "offline cache hit must not contact the registry"
+        );
+
+        let archive_path = root.path().join("custom-v2.tar.gz");
+        fs::write(&archive_path, &archive).unwrap();
+        for selection in ["fixture", "demo"] {
+            let mut local = registry.args();
+            local.selection = selection.into();
+            local.archive = Some(archive_path.clone());
+            local.package = None;
+            local.expected_manifest_digest = Some(format!("sha256:{}", V2_TRUST[2].manifest));
+            local.expected_archive_digest = Some(format!("sha256:{}", bundle::hash(&archive)));
+            let AcquiredPackage::V2 {
+                package,
+                manifest_digest,
+            } = acquire_any_test(&local).unwrap()
+            else {
+                panic!("explicit v2 archive must remain a v2 package")
+            };
+            assert_eq!(package.resources.len(), 1);
+            assert_eq!(manifest_digest, None);
+        }
+
+        let corrupt_registry = Registry::new();
+        let good_archive = v2_archive_fixture();
+        let mut corrupt_manifest = v2_manifest(&good_archive);
+        corrupt_manifest["annotations"]["dev.gitstore.seed.selection"] = json!("fixture");
+        corrupt_manifest["annotations"]["org.opencontainers.image.version"] = json!("1.2.3");
+        {
+            let mut state = corrupt_registry.state.lock().unwrap();
+            state.archive = good_archive.clone();
+            state.archive[80] ^= 1;
+            state.manifest = serde_json::to_vec(&corrupt_manifest).unwrap();
+        }
+        let mut corrupt_args = corrupt_registry.args();
+        corrupt_args.cache_dir = Some(root.path().join("corrupt-cache"));
+        assert!(acquire_any_test(&corrupt_args).is_err());
+        assert_eq!(
+            fs::read_dir(corrupt_args.cache_dir.unwrap())
+                .unwrap()
+                .count(),
+            1,
+            "a descriptor mismatch must not publish manifest or archive cache entries"
+        );
+    }
+
+    #[test]
+    fn offline_cached_v2_manifest_verifies_config_descriptor_without_registry_access() {
+        let registry = Registry::new();
+        let archive = v2_archive_fixture();
+        let mut manifest = v2_manifest(&archive);
+        manifest["annotations"]["dev.gitstore.seed.selection"] = json!("fixture");
+        manifest["annotations"]["org.opencontainers.image.version"] = json!("1.2.3");
+        manifest["config"]["digest"] = json!(format!("sha256:{}", "0".repeat(64)));
+        let raw = serde_json::to_vec(&manifest).unwrap();
+        let expected = format!("sha256:{}", bundle::hash(&raw));
+        let layer = format!("sha256:{}", bundle::hash(&archive));
+
+        let root = bundle::temporary().unwrap();
+        let cache_dir = root.path().join("cache");
+        let cache = Cache::open(&cache_dir).unwrap();
+        fs::write(cache.path(&expected, "json").unwrap(), raw).unwrap();
+        fs::write(cache.path(&layer, "tar.gz").unwrap(), archive).unwrap();
+
+        let mut args = registry.args();
+        args.selection = "fixture".into();
+        args.offline = true;
+        args.expected_manifest_digest = Some(expected);
+        args.cache_dir = Some(cache_dir);
+        assert!(acquire_any_test(&args).is_err());
+        assert!(
+            registry.state.lock().unwrap().paths.is_empty(),
+            "offline descriptor validation must not contact the registry"
+        );
+    }
+
     #[test]
     fn private_registry_credentials_are_explicit_origin_scoped_and_errors_are_safe() {
         let registry = Registry::new();
@@ -1048,6 +1661,183 @@ mod tests {
         assert!(registry.state.lock().unwrap().paths.is_empty());
     }
     #[test]
+    fn v2_release_pins_separately_bind_manifest_and_archive_identity() {
+        assert_eq!(V2_TRUST.len(), 3);
+        let expected = [
+            (
+                "starter",
+                "0.2.0",
+                "fe38f3b74f568421520e26d434f39023bef82946e09c93097fafdbb78371427a",
+                "a7bc8853a68f616730422bc1b571046c3f7c589f5e358e60342c784a5569bc3d",
+                58_853,
+                940,
+            ),
+            (
+                "full",
+                "0.2.0",
+                "df74b4dd23e3a0a5d1ce9154c94bc31118d00472f253c1ca5b00d8db9dc75e78",
+                "fdfdba42e5aaed8873bfdee84ca795a388d893eb11904735511fd876682ba1f4",
+                12_881_044,
+                940,
+            ),
+            (
+                "demo",
+                "0.1.0",
+                "dd4e3da88d95b32a22b079cea6e57a7743a7bd789c51879c3e2ea41e1060a94a",
+                "2824dfd4bef2432aa0e0a83e74c733811af1f9a56206dabd1dfd3eb684b6f6ce",
+                1_798,
+                936,
+            ),
+        ];
+        for (trust, (selection, version, archive, manifest, archive_bytes, manifest_bytes)) in
+            V2_TRUST.iter().zip(expected)
+        {
+            assert_eq!(trust.selection, selection);
+            assert_eq!(trust.dataset_version, version);
+            assert_eq!(trust.archive, archive);
+            assert_eq!(trust.manifest, manifest);
+            assert_eq!(trust.archive_bytes, archive_bytes);
+            assert_eq!(trust.manifest_bytes, manifest_bytes);
+            assert_eq!(
+                digest(&format!("sha256:{}", trust.archive)).unwrap().len(),
+                64
+            );
+            assert_eq!(
+                digest(&format!("sha256:{}", trust.manifest)).unwrap().len(),
+                64
+            );
+            assert!(trust.archive_bytes <= MAX_ARCHIVE);
+            assert!(trust.manifest_bytes <= MAX_METADATA);
+            assert_eq!(
+                v2_trust_for_archive(&format!("sha256:{}", trust.archive)),
+                Some(trust)
+            );
+            assert_eq!(
+                v2_trust_for_manifest(&format!("sha256:{}", trust.manifest)),
+                Some(trust)
+            );
+        }
+        assert_eq!(V2_TRUST[0].selection, "starter");
+        assert_eq!(V2_TRUST[1].selection, "full");
+        assert_eq!(V2_TRUST[2].selection, "demo");
+    }
+
+    #[test]
+    fn reviewed_v1_archive_receipt_requires_the_matching_known_selection() {
+        let (starter_archive, starter_manifest, _) = bundle::identities("starter").unwrap();
+        let (full_archive, full_manifest, _) = bundle::identities("full").unwrap();
+
+        assert_eq!(
+            reviewed_v1_manifest_digest(&format!("sha256:{starter_archive}"), "starter"),
+            Some(format!("sha256:{starter_manifest}"))
+        );
+        assert_eq!(
+            reviewed_v1_manifest_digest(&format!("sha256:{full_archive}"), "full"),
+            Some(format!("sha256:{full_manifest}"))
+        );
+        assert_eq!(
+            reviewed_v1_manifest_digest(&format!("sha256:{starter_archive}"), "full"),
+            None
+        );
+        assert_eq!(
+            reviewed_v1_manifest_digest(&format!("sha256:{}", "a".repeat(64)), "starter"),
+            None
+        );
+        assert_eq!(
+            reviewed_v1_manifest_digest(&format!("sha256:{}", "a".repeat(64)), "fixture"),
+            None
+        );
+    }
+
+    fn v2_manifest(archive: &[u8]) -> Value {
+        json!({
+            "schemaVersion": 2,
+            "mediaType": MANIFEST,
+            "artifactType": ARTIFACT_V2,
+            "config": {
+                "mediaType": "application/vnd.oci.empty.v1+json",
+                "digest": EMPTY,
+                "size": 2
+            },
+            "layers": [{
+                "mediaType": LAYER_V2,
+                "digest": format!("sha256:{}", bundle::hash(archive)),
+                "size": archive.len(),
+                "annotations": {"org.opencontainers.image.title": "seed.tar.gz"}
+            }],
+            "annotations": {
+                "dev.gitstore.seed.selection": "demo",
+                "org.opencontainers.image.licenses": "MIT",
+                "org.opencontainers.image.revision": V2_REVISION,
+                "org.opencontainers.image.source": DATA_SOURCE,
+                "org.opencontainers.image.version": "0.1.0"
+            }
+        })
+    }
+
+    #[test]
+    fn v2_envelope_rejects_descriptor_media_type_size_and_digest_mismatches() {
+        let archive = b"fixture archive";
+        let manifest = v2_manifest(archive);
+        let raw = serde_json::to_vec(&manifest).unwrap();
+        let expected = format!("sha256:{}", bundle::hash(&raw));
+        let parsed = v2_envelope(&raw, &expected).unwrap();
+        assert_eq!(parsed.layer, format!("sha256:{}", bundle::hash(archive)));
+        assert_eq!(parsed.bytes, archive.len() as u64);
+
+        for case in [
+            "artifact",
+            "config-type",
+            "config-digest",
+            "config-size",
+            "layer-type",
+            "layer-digest",
+            "layer-size",
+        ] {
+            let mut mutated = manifest.clone();
+            match case {
+                "artifact" => mutated["artifactType"] = json!(ARTIFACT),
+                "config-type" => mutated["config"]["mediaType"] = json!("application/json"),
+                "config-digest" => {
+                    mutated["config"]["digest"] = json!(format!("sha256:{}", "0".repeat(64)))
+                }
+                "config-size" => mutated["config"]["size"] = json!(3),
+                "layer-type" => mutated["layers"][0]["mediaType"] = json!(LAYER),
+                "layer-digest" => mutated["layers"][0]["digest"] = json!("sha256:not-a-digest"),
+                _ => mutated["layers"][0]["size"] = json!(MAX_ARCHIVE + 1),
+            }
+            let raw = serde_json::to_vec(&mutated).unwrap();
+            let expected = format!("sha256:{}", bundle::hash(&raw));
+            assert!(v2_envelope(&raw, &expected).is_err(), "{case}");
+        }
+    }
+
+    #[test]
+    fn v2_default_and_explicit_references_select_only_reviewed_release_pins() {
+        assert_eq!(
+            default_v2_reference(default_v2_trust("starter").unwrap()),
+            "ghcr.io/gitstore-dev/category:0.2.0-starter"
+        );
+        assert_eq!(
+            default_v2_reference(default_v2_trust("full").unwrap()),
+            "ghcr.io/gitstore-dev/category:0.2.0-full"
+        );
+        for trust in V2_TRUST {
+            let reference = format!(
+                "{}/{}:{}",
+                trust.registry, trust.repository, trust.reference
+            )
+            .parse::<Reference>()
+            .unwrap();
+            assert_eq!(v2_trust_for_reference(&reference), Some(trust));
+        }
+        let unrelated = "ghcr.io/gitstore-dev/data:0.1.0-starter"
+            .parse::<Reference>()
+            .unwrap();
+        assert_eq!(v2_trust_for_reference(&unrelated), None);
+    }
+
+    #[test]
     fn streaming_metadata_bounds_and_cross_origin_redirect_credential_stripping() {
         use http_body_util::BodyExt;
         for redirect in [false, true] {
@@ -1175,17 +1965,31 @@ mod tests {
         let crate::cli::Command::Seed(mut args) = cli.command else {
             panic!()
         };
-        for selection in ["starter", "full"] {
-            args.selection = selection.into();
-            let package = acquire(&args, Instant::now() + Duration::from_secs(300)).unwrap();
-            assert_eq!(
-                package.records.len(),
-                bundle::identities(selection).unwrap().2
-            );
-            assert_eq!(
-                package.archive_digest,
-                format!("sha256:{}", bundle::identities(selection).unwrap().0)
-            );
+        for (selection, reference, resource_count) in [
+            (
+                "starter",
+                "ghcr.io/gitstore-dev/category:0.2.0-starter",
+                266,
+            ),
+            ("full", "ghcr.io/gitstore-dev/category:0.2.0-full", 64_292),
+            ("demo", "ghcr.io/gitstore-dev/rbac:0.2.0-demo", 2),
+        ] {
+            args.package = Some(reference.into());
+            let AcquiredPackage::V2 {
+                package,
+                manifest_digest,
+            } = acquire(&args, Instant::now() + Duration::from_secs(300)).unwrap()
+            else {
+                panic!("default acquisition must use the reviewed v2 category release")
+            };
+            let trust = V2_TRUST
+                .iter()
+                .find(|trust| trust.selection == selection)
+                .unwrap();
+            assert_eq!(package.selection, selection);
+            assert_eq!(package.archive_digest, format!("sha256:{}", trust.archive));
+            assert_eq!(manifest_digest, Some(format!("sha256:{}", trust.manifest)));
+            assert_eq!(package.resources.len(), resource_count);
         }
     }
     #[test]
