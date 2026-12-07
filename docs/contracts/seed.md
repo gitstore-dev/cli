@@ -1,22 +1,100 @@
 # Seed command contract
 
-`gs seed` imports the published Shopify category dataset v0.1.0 using public
-Git and GraphQL, without a daemon or external Git/ORAS executable. Starter (266
-categories) is the default; `--selection full` explicitly selects 64,292.
+`gs seed` defaults to the v2 category starter bundle
+`ghcr.io/gitstore-dev/category:0.2.0-starter` (266 categories), using public Git
+and GraphQL without a daemon or external Git/ORAS executable. The existing
+`--package` and `--archive` inputs accept v1 and v2; format detection uses the
+strictly validated bundle envelope, not dataset-name allowlists. When no
+package/archive is specified, `--selection starter|full` chooses the v2
+category starter/full default reference. An explicit v2 bundle supplies its
+selection in the validated envelope; v1 full remains explicitly selected with
+`--selection full`. The default v2 starter manifest is pinned to the reviewed
+`sha256:a7bc8853a68f616730422bc1b571046c3f7c589f5e358e60342c784a5569bc3d`;
+its archive is separately pinned to
+`sha256:fe38f3b74f568421520e26d434f39023bef82946e09c93097fafdbb78371427a`.
+Archive and manifest digests are distinct trust anchors. Digest checks establish
+integrity against those anchors, not publisher identity or signature validity.
+They do not prove compatibility with a deployed GitStore target.
 
-The reader consumes OCI artifacts or local archives whose bytes are the OCI
-layers. The default archive and manifest digests are pinned to the reviewed
-v0.1.0 release. `--archive` supplies those same bytes offline.
-The OCI reader accepts `--package REGISTRY/REPOSITORY:TAG` or a SHA-256 digest
-reference. Without a source override it selects
-`ghcr.io/gitstore-dev/data:0.1.0-starter` (or `0.1.0-full`). Starter remains the
-default. The reviewed v0.1.0 manifest/archive digests remain the default trust
-anchors, including mirrors. An explicit digest reference is itself an operator
-trust anchor. Other tagged artifacts require an explicit approved
+The v2 reader supports the published CategoryTaxonomy, Role and RoleBinding
+profiles within the bundle contract's limits. Category starter remains the
+only default. Selecting an RBAC package is an explicit access-grant opt-in; its
+required target support, effective principal, permission review, conflicts and
+trusted identity-provider group mapping must all be established before writes.
+The current public contract does not establish an authenticated current actor or
+authoritative group mapping for this operation, so v2 RBAC remains fail-closed
+unless that evidence becomes available. A source schema or a bundle declaration
+does not prove support in a deployed target.
+
+The bundle's `requirements.groups` are generic subject identifiers, not a
+membership claim or a dataset-specific allowlist. Do not normalize their case,
+create groups, infer permissions from their names, or treat a supplied
+`accessReview` group set as the caller's effective groups. `Actor.groups` is
+directory-profile data, not the effective authorization principal. CLI v2
+bundle validation accepts `requirements.groups` and `RoleBinding` Group subjects
+accept any UTF-8 identifier up to 256 bytes without control characters whose
+Unicode-trimmed value is nonempty; this is only a blank check, and the CLI
+preserves the identifier verbatim. It does not apply the provider-specific
+directory validation rules below. At pinned GitStore source revision
+GitStore source revision
+[`9d77579425d130d75eb3d3136e19ec412144ca2b`](https://github.com/gitstore-dev/GitStore/tree/9d77579425d130d75eb3d3136e19ec412144ca2b),
+the exact, case-sensitive synthesized subjects are `system:authenticated`,
+`system:unauthenticated`, `system:staff`, `system:customers`, and
+`system:serviceaccounts`. Directory-provided Kratos groups use
+`system:group:<name>`; for example, `demo-readers` does not match
+`system:group:demo-readers`. At that revision, principal normalization adds
+`system:authenticated` for non-anonymous principals and
+`system:unauthenticated` only for anonymous principals. `system:staff` and
+`system:customers` require a valid, active, group-capable directory profile.
+`system:serviceaccounts` is not guaranteed for every service-account
+authentication: enrichment restores it only when the principal UID matches a
+valid, group-capable service-account profile. For Kratos, Staff and
+ServiceAccount ordinary memberships come from `metadata_admin.groups`, while
+Customer membership comes from configured `customer_groups` instead of
+per-identity metadata; invalid Customer metadata can still prevent profile
+construction. Kratos skips raw values beginning with exact lowercase
+`system:` before ordinary-name validation. Remaining values must be nonempty,
+unpadded, control-free, and at most 256 bytes; the raw list is limited to 128
+and exact case-sensitive duplicates collapse before adding `system:group:`.
+Names are not case-folded or Unicode-normalized. Other directory providers
+have their own trust boundary. Kratos provider/issuer mappings and
+authorization matching are exact and case-sensitive. Effective principal
+validation has separate limits (at most 256 groups; each full name must be
+valid UTF-8, nonempty, control-free, and at most 256 bytes); profile generation
+alone does not establish that a set passes those limits. Pinned binding
+validation accepts other bounded valid group names too; this list is not an
+allowlist.
+
+In the pinned source, AccessReview with omitted groups resolves trusted target
+profile groups for ordinary and ServiceAccount targets, but special `anon`
+and `system:api` subjects bypass that lookup. This is not a general principal
+discovery mechanism or deployment-readiness proof. `rbac-local` also has a
+pre-existing trusted `system:masters` bypass, which is not one of the
+synthesized identities and is separate from binding group names. These are
+pinned-source semantics, not proof that a deployed target implements them, and
+they are not universal CLI validation rules. The v2 target write gate remains
+unsupported until target profile, capability and permission evidence,
+authenticated GraphQL/Git principal binding, conflict checks, and trusted
+group mapping are established.
+
+V2 acquisition and bundle validation do not imply target execution support.
+V2 target submission is currently blocked by a fail-closed preflight; it returns
+`UNSUPPORTED` (exit 6) before target writes and emits no success result. The default v2
+`--dry-run` is rejected before acquisition for the same reason. An explicitly
+selected v2 package/archive is validated before its target preflight rejects
+both dry-run and submission. Because the default `gs seed` source is the v2
+starter, an unqualified invocation returns `UNSUPPORTED` at this gate when its
+target reads and bundle acquisition succeed; it does not fall back to v1.
+`--dry-run` is currently supported only for explicitly selected v1 bundles.
+
+The v1 category reader and reviewed v0.1.0 trust pins remain available only
+when explicitly selecting a v1 package/archive. Use `--package
+ghcr.io/gitstore-dev/data:0.1.0-starter` for the starter or combine its full
+package with `--selection full`. With `--archive`, the validated envelope
+determines whether the input is v1 or v2; `--selection starter|full` remains the
+v1 selection control. Other tagged artifacts require an approved
 `--expected-manifest-digest`; local archives use `--expected-archive-digest`.
-Checksums establish integrity against that operator-supplied trust anchor; they
-do not independently authenticate a publisher or verify signatures. Unknown
-formats, capabilities, APIs and selections fail before writes.
+Unknown formats, capabilities, APIs and selections fail before writes.
 
 On a cache miss, a tag is resolved once and compared with the trusted digest,
 and the manifest, empty config and single layer are verified before extraction.
@@ -47,7 +125,7 @@ request, 1 MiB per metadata response and 128 MiB per archive. Interrupted downlo
 entry; retry uses a fresh temporary file. No executable package content runs.
 
 Inputs: selected context/installation, namespace, repository and branch; explicit
-`--author-name` and `--author-email`; `--state-dir` for execution; `--dry-run`,
+`--author-name` and `--author-email`; `--state-dir` for v1 execution; v1-only `--dry-run`,
 `--resume`, `--batch-size` (default 100, max 500), and `--batch-bytes` (default
 4 MiB, max 8 MiB). Each accepted push contains at most one bounded batch.
 Namespace-free source bytes and parent-first inventory order are preserved.
@@ -83,7 +161,10 @@ remain; no whole-import rollback is promised. Exact reruns do not claim admitted
 or ready no-ops. All stdout formats use the v2 `SeedResult` envelope; progress goes
 to stderr. Failures retain the protected receipt and any known submitted revision.
 
-Dry-run acquires/verifies content, reads the target and reports exact digest,
-counts, identity, conflicts and batch boundaries, with no remote writes or
-receipt/worktree changes. Downloads and extraction use owned, bounded staging;
-no scripts, hooks, media, LFS or executable package content are permitted.
+For v1, dry-run acquires/verifies content, reads the target and reports exact
+digest, counts, identity, conflicts and batch boundaries, with no remote writes
+or receipt/worktree changes. V2 dry-run does not produce a preview result:
+default v2 is rejected before acquisition, and explicitly selected v2 content
+is rejected by target preflight after validation. Downloads and extraction use
+owned, bounded staging; no scripts, hooks, media, LFS or executable package
+content are permitted.

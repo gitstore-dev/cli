@@ -1,8 +1,10 @@
 # Seed demo categories
 
 This source increment adds `gs seed`; it is not in an already published CLI
-release. It consumes the canonical [v0.1.0 data release](https://github.com/gitstore-dev/data/releases/tag/v0.1.0)
-without a daemon or external Git/ORAS/Python executable. Data and executable
+release. It defaults to the shared [v0.2.0 data release](https://github.com/gitstore-dev/data/releases/tag/v0.2.0)
+category starter bundle. The prior category-specific v1 reader remains
+available when a v1 package or archive is explicitly selected. Neither format
+requires a daemon or external Git/ORAS/Python executable. Data and executable
 helpers are never embedded in the CLI or core services.
 
 Use a provisioned, empty repository and a namespace containing no categories.
@@ -16,26 +18,52 @@ Preview target identity, artifact digests, counts, conflicts and batch boundarie
 
 ```sh
 gs --context demo --namespace demo --repository catalog --ref main seed \
+  --package ghcr.io/gitstore-dev/data:0.1.0-starter \
   --author-name 'Demo Operator' --author-email 'operator@example.com' \
   --dry-run -o json
 ```
 
-**Starter is the default:** 266 categories across Gift Cards, Luggage & Bags and
-Media. The default source is `ghcr.io/gitstore-dev/data:0.1.0-starter`, downloaded
-on demand using a native Rust OCI client over HTTPS. Full selects `0.1.0-full`.
-Both archive and OCI manifest digests are pinned to the reviewed v0.1.0 release;
-catalogue credentials are never sent to the registry or redirects. The reader checks
-the compressed identity before bounded decompression and validates safe canonical
-tar headers, file checksums/inventory, identities, parent closure, navigation and
-MIT notices. Category Markdown remains namespace-free and byte-for-byte unchanged.
-It never executes package content. Digest equality does not independently
-authenticate a publisher. Approve expected digests through a trusted release
-channel; arbitrary artifacts are not trusted automatically. A floating `latest`
-tag, where published, means starter; the CLI default remains versioned and pinned.
+**The v2 category starter is the default:** 266 categories across Gift Cards,
+Luggage & Bags and Media. The default source is
+`ghcr.io/gitstore-dev/category:0.2.0-starter`, downloaded on demand using a
+native Rust OCI client over HTTPS. The reviewed starter manifest digest is
+`sha256:a7bc8853a68f616730422bc1b571046c3f7c589f5e358e60342c784a5569bc3d`;
+the archive digest is
+`sha256:fe38f3b74f568421520e26d434f39023bef82946e09c93097fafdbb78371427a`.
+These are separate pins. A digest establishes content integrity against its
+trust anchor, not publisher identity or provenance. Catalog credentials are
+never sent to the registry or redirects.
+
+The v2 envelope declares its selection and resource inventory. The reader
+validates the envelope, bytes, checksums, paths, dependencies and supported
+resource profiles before target writes; bundle content is data-only and is
+never executed. Use `--package` to select another v2 release bundle, such as the
+category full package. The v2 RBAC demo is never selected by default: specifying
+its package is an explicit access-grant opt-in, but it currently fails closed
+unless effective principal, target support, permission, conflict and trusted
+group-mapping evidence can be established. The public GraphQL contract presently
+does not identify the authenticated current actor or prove authoritative group
+mapping, and source-level schema evidence does not establish support in a live
+deployment.
+
+V2 acquisition and bundle validation are implemented, but v2 target submission
+and dry-run are currently unsupported. A default v2 `--dry-run` returns
+`UNSUPPORTED` (exit 6) before acquisition; an explicit v2 package or archive is validated
+before the target preflight returns `UNSUPPORTED`. Both paths produce no
+success-shaped `SeedResult` and perform no target writes. `--dry-run` remains
+available for explicitly selected v1 bundles. Do not treat successful artifact
+validation as deployed-target qualification.
+
+The existing v1 reader and reviewed v0.1.0 pins remain usable explicitly. Select
+`ghcr.io/gitstore-dev/data:0.1.0-starter` with `--package`, or use
+`ghcr.io/gitstore-dev/data:0.1.0-full` with `--selection full`. With `--archive`,
+the validated envelope detects v1 versus v2; for a v1 full archive, also pass
+`--selection full`. A digest check does not independently authenticate the
+publisher. Do not rely on mutable `latest` aliases as trust anchors.
 
 ## Registry and offline acquisition
 
-Select a registry mirror or explicit immutable OCI reference with `--package`:
+Select a registry mirror or an explicit immutable OCI reference with `--package`:
 
 ```sh
 gs --context demo --namespace demo --repository catalog --ref main seed \
@@ -44,12 +72,14 @@ gs --context demo --namespace demo --repository catalog --ref main seed \
   --dry-run -o json
 ```
 
-A mirrored tag defaults to the same reviewed v0.1.0 digest. For another approved
-artifact, supply `--expected-manifest-digest sha256:<approved-digest>` or an explicit
-`registry/repository@sha256:<approved-digest>` reference. Only the supported v1
-category package format/APIs and selected starter/full identity are accepted.
-The tag is resolved once and compared with that trust anchor. Resume fetches the
-immutable digest, so moving a tag cannot change an interrupted import.
+For the default v2 starter, the manifest must match its reviewed digest. Other
+approved artifacts require `--expected-manifest-digest sha256:<approved-digest>`
+or an explicit `registry/repository@sha256:<approved-digest>` reference. The
+reader validates the v1 or v2 envelope and its declared selection rather than
+assuming a format from the dataset name. The tag is resolved once and compared
+with its trust anchor. Resume fetches the immutable digest, so moving a tag
+cannot change an interrupted import. The example above uses v1 because only v1
+dry-run is currently supported.
 
 Registry access is anonymous unless `--registry-credentials /absolute/credentials.json`
 is explicitly supplied. This is an opt-in protected-file input, not a credential
@@ -76,17 +106,22 @@ tampering fail without deleting existing data; select a fresh cache directory.
 Cache entries contain no credentials or extracted trees. Interrupted downloads
 restart; incomplete cache publication is not treated as verified content.
 
-`--archive /absolute/selection.tar.gz` remains available for downloaded release
-archives. Other approved local archives require `--expected-archive-digest`.
-Content identity is the archive SHA-256. A standalone custom archive cannot prove
-an OCI manifest identity, so that field is absent/null; use the verified OCI cache
-to resume an OCI-based receipt offline. The reviewed v0.1.0 archive/manifest pairing
-is known and remains interchangeable. No external ORAS/Git/Python is required.
+`--archive /absolute/selection.tar.gz` accepts the v1 or v2 data archive; the
+validated envelope determines the format. Other approved local archives require
+`--expected-archive-digest`. Content identity is the archive SHA-256. A
+standalone custom archive cannot prove an OCI manifest identity, so that field
+is absent/null; use the verified OCI cache to resume an OCI-based receipt
+offline. The reviewed v0.1.0 archive/manifest pairing remains available for
+explicit v1 compatibility. No external ORAS/Git/Python is required.
 
-Execute with an absolute state directory under an existing owned parent:
+**Working legacy v1 example:** `gs seed` still defaults to v2, whose target
+preflight is unsupported. To use the currently executable seed path, select
+the reviewed v1 starter package explicitly. Execute with an absolute state
+directory under an existing owned parent:
 
 ```sh
 gs --context demo --namespace demo --repository catalog --ref main seed \
+  --package ghcr.io/gitstore-dev/data:0.1.0-starter \
   --author-name 'Demo Operator' --author-email 'operator@example.com' \
   --state-dir "$HOME/demo-seed" -o json
 ```
@@ -108,19 +143,17 @@ Foreign ref edits/rewinds, collisions, changed target/account/digest/author/batc
 settings, unsafe receipts and changed resource UIDs stop the import. Keep the
 state directory until you no longer need resume/revalidation evidence.
 
-Full is explicit and may need a larger deadline or several resumptions:
-
-```sh
-gs --context demo --namespace full-demo --repository catalog --ref main \
-  --timeout 30m seed --selection full \
-  --author-name 'Demo Operator' --author-email 'operator@example.com' \
-  --state-dir "$HOME/full-demo-seed" -o json
-```
-
-Full contains 64,292 categories and 26 roots. This is bounded functionality, not
-full-taxonomy ingestion performance qualification or a development-provider HA
-requirement. The command deadline defaults to five minutes. For offline acquisition,
-add `--archive /absolute/v0.1.0-selection.tar.gz`; it must match the pinned digest.
+The v2 category full artifact can be selected with
+`--selection full` (default registry reference) or an explicit
+`--package ghcr.io/gitstore-dev/category:0.2.0-full`. It contains 64,292
+categories and 26 roots, but target submission and dry-run remain unsupported.
+For explicit v1 compatibility, select
+`--package ghcr.io/gitstore-dev/data:0.1.0-full --selection full`. The v1 full
+import is bounded functionality, not full-taxonomy ingestion performance
+qualification or a development-provider HA requirement. The command deadline
+defaults to five minutes. For offline v1 acquisition, add
+`--archive /absolute/selection.tar.gz`; it must match the appropriate pinned or
+operator-approved digest.
 Interrupted downloads restart in fresh bounded staging; persistent caching is opt-in.
 No remote writes precede the durable plan. After acquisition failure, rerun the
 initial command. If a partial state directory has files but no receipt, preserve
@@ -128,8 +161,10 @@ it and select a fresh empty directory. A completed receipt remains resumable.
 
 ## Interpret results
 
-`SeedResult` uses the normal v2 JSON/YAML envelope or a human table; progress goes
-to stderr. `submission: accepted` means Git accepted the planned ref updates.
+For supported v1 imports, `SeedResult` uses the normal v2 JSON/YAML envelope or
+a human table; progress goes to stderr. V2 target operations fail with
+`UNSUPPORTED` (exit 6) and emit no `SeedResult`. `submission: accepted` means
+Git accepted the planned ref updates.
 `materialization: observed` means public categories match their expected source
 revision, desired content and retained UID; this observation gates dependent
 batches. It is not a terminal admission report. `admission` and `readiness` remain

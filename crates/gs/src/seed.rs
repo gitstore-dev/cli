@@ -421,6 +421,73 @@ fn prefix(receipt: &Receipt, remote: Option<Oid>) -> Result<usize> {
     }
     Ok(prefix)
 }
+
+#[derive(Clone, Copy)]
+enum SeedPhase {
+    Preparing(usize),
+    Pushing(usize),
+    Saving(usize),
+    Observing(usize),
+    FinalCheck,
+}
+
+fn failure_progress(
+    error: &mut Error,
+    batches: &[Batch],
+    accepted: usize,
+    observed: usize,
+    phase: SeedPhase,
+) {
+    let end = |count: usize| count.checked_sub(1).map_or(0, |index| batches[index].end);
+    let accepted_end = end(accepted);
+    let observed_end = end(observed);
+    let (operation, unknown_end) = match phase {
+        SeedPhase::Preparing(i) => (format!("preparing batch {}", i + 1), accepted_end),
+        SeedPhase::Pushing(i) => {
+            let uncertainty = error.submission.as_deref() == Some("unknown");
+            (
+                format!(
+                    "{} batch {} (inventory [{}..{}))",
+                    if uncertainty { "uncertain" } else { "failed" },
+                    i + 1,
+                    batches[i].start,
+                    batches[i].end
+                ),
+                batches[i].end,
+            )
+        }
+        SeedPhase::Saving(i) => (format!("saving receipt for batch {}", i + 1), accepted_end),
+        SeedPhase::Observing(i) => (format!("observing batch {}", i + 1), accepted_end),
+        SeedPhase::FinalCheck => ("final target check".to_owned(), accepted_end),
+    };
+    let total = batches.last().map_or(0, |batch| batch.end);
+    error.message.push_str(&format!(
+        "; stopped at {operation}; observed inventory [0..{observed_end}), transport-accepted [0..{accepted_end}), unattempted [{unknown_end}..{total}); inventory indices are zero-based, end-exclusive"
+    ));
+}
+
+fn with_target_preflight<T>(format: &str, execute: impl FnOnce() -> Result<T>) -> Result<T> {
+    match format {
+        "gitstore.seed/v1" => execute(),
+        "gitstore.seed/v2" => Err(Error::unsupported(
+            "a deployment-qualified v2 target profile, target capability and permission evidence, authoritative binding of the authenticated GraphQL and Git principals for access review, and conflict checks; RBAC also requires trusted group mapping",
+        )),
+        _ => Err(Error::unsupported("verified seed package format")),
+    }
+}
+
+fn target_identity(target: &Value, namespace: &str, repository: &str) -> Result<()> {
+    check(
+        target["id"].as_str().is_some_and(|id| !id.is_empty())
+            && target["metadata"]["uid"]
+                .as_str()
+                .is_some_and(|uid| !uid.is_empty())
+            && target["metadata"]["namespace"] == namespace
+            && target["metadata"]["name"] == repository,
+        "target repository identity is unavailable or mismatched",
+    )
+}
+
 pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Value> {
     if !config::alpha12_or_later(effective.context.contract_profile.as_deref()) {
         return Err(Error::unsupported(
@@ -471,13 +538,60 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
     )?;
     let target = query(&client,"query SeedRepository($by:RepositoryBy!){repository(by:$by){id metadata{name namespace uid}}}".into(),json!({"by":{"namespacePath":{"namespace":namespace,"name":repository}}}))?;
     let target = &target["repository"];
-    check(
-        target["id"].as_str().is_some()
-            && target["metadata"]["namespace"] == namespace
-            && target["metadata"]["name"] == repository,
-        "target repository is unavailable or mismatched",
-    )?;
-    let package = crate::seed_source::acquire(args, end)?;
+    target_identity(target, namespace, repository)?;
+    let acquired = crate::seed_source::acquire(args, end)?;
+    let format = match &acquired {
+        crate::seed_source::AcquiredPackage::V1(_) => "gitstore.seed/v1",
+        crate::seed_source::AcquiredPackage::V2 { .. } => "gitstore.seed/v2",
+    };
+    with_target_preflight(format, || {
+        let package = match acquired {
+            crate::seed_source::AcquiredPackage::V1(package) => package,
+            crate::seed_source::AcquiredPackage::V2 { .. } => {
+                return Err(Error::unsupported("v2 seed submission"));
+            }
+        };
+        execute_v1(
+            PreparedTarget {
+                effective,
+                args,
+                namespace,
+                repository,
+                url,
+                branch,
+                client,
+                target,
+                end,
+            },
+            package,
+        )
+    })
+}
+
+struct PreparedTarget<'a> {
+    effective: &'a Effective,
+    args: &'a SeedArgs,
+    namespace: &'a str,
+    repository: &'a str,
+    url: String,
+    branch: String,
+    client: graphql::Client,
+    target: &'a Value,
+    end: Instant,
+}
+
+fn execute_v1(prepared: PreparedTarget<'_>, package: Package) -> Result<Value> {
+    let PreparedTarget {
+        effective,
+        args,
+        namespace,
+        repository,
+        url,
+        branch,
+        client,
+        target,
+        end,
+    } = prepared;
     let batches = batches(&package, args.batch_size as usize, args.batch_bytes as u64)?;
     let scope = json!({"endpoint":effective.context.endpoint,"gitURL":url,"namespace":namespace,"repository":repository,"repositoryID":target["id"],"repositoryUID":target["metadata"]["uid"],"ref":branch,
         "profile":effective.context.contract_profile,"account":effective.context.account,"issuer":effective.context.accounts[&effective.context.account].issuer,
@@ -598,8 +712,12 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
     plan_commits(&repo, &package, args, &mut receipt, end)?;
     receipt.submitted = accepted;
     save(&directory, &receipt)?; // Every planned SHA is durable before the first push.
+    let mut accepted_count = accepted;
+    let mut observed_count = 0;
+    let mut phase = SeedPhase::Preparing(0);
     let result = (|| {
         for i in 0..receipt.batches.len() {
+            phase = SeedPhase::Preparing(i);
             deadline(end)?;
             let commit = Oid::from_str(&receipt.commits[i])
                 .map_err(|_| conflict("Invalid saved seed revision"))?;
@@ -620,6 +738,7 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
                     receipt.batches.len(),
                     receipt.batches[i].end - receipt.batches[i].start
                 );
+                phase = SeedPhase::Pushing(i);
                 git::seed::push(
                     &repo,
                     effective,
@@ -631,8 +750,11 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
                 )?;
                 remote = Some(commit);
                 receipt.submitted = i + 1;
+                accepted_count = i + 1;
+                phase = SeedPhase::Saving(i);
                 save(&directory, &receipt)?;
             }
+            phase = SeedPhase::Observing(i);
             observe(
                 &client,
                 namespace,
@@ -648,8 +770,11 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
                 &mut receipt.uids,
                 end,
             )?;
+            observed_count = i + 1;
+            phase = SeedPhase::Saving(i);
             save(&directory, &receipt)?;
         }
+        phase = SeedPhase::FinalCheck;
         let final_head = git::seed::fetch(
             &repo,
             effective,
@@ -672,10 +797,20 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
         Ok(value)
     })();
     result.map_err(|mut error: Error| {
-        if error.revision.is_none() {
+        failure_progress(
+            &mut error,
+            &receipt.batches,
+            accepted_count,
+            observed_count,
+            phase,
+        );
+        if matches!(phase, SeedPhase::Pushing(_)) && error.submission.as_deref() != Some("unknown")
+        {
+            error.revision = remote.map(|id| id.to_string());
+        } else if error.revision.is_none() {
             error.revision = remote.map(|id| id.to_string());
         }
-        if error.submission.is_none() && error.revision.is_some() {
+        if error.submission.is_none() && accepted_count > 0 {
             error.submission = Some("partial-or-unobserved".into());
         }
         error
@@ -837,6 +972,94 @@ mod tests {
             plan.iter()
                 .all(|b| b.end - b.start <= 2 && b.bytes <= 1048576)
         );
+    }
+    #[test]
+    fn failure_progress_distinguishes_rejection_uncertainty_and_observation() {
+        let batches = vec![
+            Batch {
+                start: 0,
+                end: 2,
+                bytes: 1,
+            },
+            Batch {
+                start: 2,
+                end: 4,
+                bytes: 1,
+            },
+            Batch {
+                start: 4,
+                end: 5,
+                bytes: 1,
+            },
+        ];
+        let mut rejected = conflict("push rejected");
+        failure_progress(&mut rejected, &batches, 1, 1, SeedPhase::Pushing(1));
+        assert!(
+            rejected
+                .message
+                .contains("failed batch 2 (inventory [2..4))")
+        );
+        assert!(rejected.message.contains("transport-accepted [0..2)"));
+        assert!(rejected.message.contains("unattempted [4..5)"));
+
+        let mut uncertain = Error::remote("push response lost").uncertain();
+        failure_progress(&mut uncertain, &batches, 1, 1, SeedPhase::Pushing(1));
+        assert!(
+            uncertain
+                .message
+                .contains("uncertain batch 2 (inventory [2..4))")
+        );
+        assert!(uncertain.message.contains("unattempted [4..5)"));
+        assert_eq!(uncertain.submission.as_deref(), Some("unknown"));
+
+        let mut pending = Error::remote("not observed");
+        failure_progress(&mut pending, &batches, 2, 1, SeedPhase::Observing(1));
+        assert!(pending.message.contains("observed inventory [0..2)"));
+        assert!(pending.message.contains("transport-accepted [0..4)"));
+        assert!(pending.message.contains("unattempted [4..5)"));
+    }
+    #[test]
+    fn v2_preflight_rejects_before_any_submission() {
+        use std::cell::Cell;
+        let writes = Cell::new(0);
+        let submit = || {
+            writes.set(writes.get() + 1);
+            Ok(())
+        };
+        let error = with_target_preflight("gitstore.seed/v2", submit).unwrap_err();
+        assert_eq!(error.code, "UNSUPPORTED");
+        assert!(
+            error
+                .message
+                .contains("authenticated GraphQL and Git principals")
+        );
+        assert!(
+            error
+                .message
+                .contains("target capability and permission evidence")
+        );
+        assert!(error.message.contains("conflict checks"));
+        assert!(error.message.contains("trusted group mapping"));
+        assert_eq!(writes.get(), 0);
+        assert!(with_target_preflight("gitstore.seed/v3", submit).is_err());
+        assert_eq!(writes.get(), 0);
+        with_target_preflight("gitstore.seed/v1", submit).unwrap();
+        assert_eq!(writes.get(), 1);
+    }
+    #[test]
+    fn repository_target_requires_exact_namespace_and_incarnation() {
+        let target = json!({"id":"gid://repo/1","metadata":{"uid":"uid-1","namespace":"shop","name":"catalog"}});
+        assert!(target_identity(&target, "shop", "catalog").is_ok());
+        assert!(target_identity(&target, "other", "catalog").is_err());
+        assert!(target_identity(&target, "shop", "other").is_err());
+        let mut missing = target.clone();
+        missing["metadata"]["uid"] = Value::Null;
+        assert!(target_identity(&missing, "shop", "catalog").is_err());
+        missing["metadata"]["uid"] = json!("");
+        assert!(target_identity(&missing, "shop", "catalog").is_err());
+        missing["metadata"]["uid"] = json!("uid-1");
+        missing["id"] = json!("");
+        assert!(target_identity(&missing, "shop", "catalog").is_err());
     }
     #[test]
     fn seed_reads_retry_throttling_but_mutations_are_never_retried() {
