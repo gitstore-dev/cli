@@ -1762,6 +1762,74 @@ pub(crate) mod tests {
         assert!(verify_bytes(&archive).is_err());
     }
     #[test]
+    fn v2_dry_run_dispatch_builds_local_plan_without_target_requests_or_receipt() {
+        use crate::config::{Account, Context, Effective};
+        use clap::Parser;
+
+        let archive_bytes = archive(v2_files());
+        let root = tempfile::tempdir().unwrap();
+        let archive_path = root.path().join("seed.tar.gz");
+        fs::write(&archive_path, &archive_bytes).unwrap();
+        let archive_digest = format!("sha256:{}", hash(&archive_bytes));
+        let credential_path = root.path().join("synthetic-token");
+        fs::write(&credential_path, "synthetic-only-token").unwrap();
+        let state_dir = root.path().join("state");
+        let cli = crate::cli::Cli::parse_from([
+            "gs",
+            "--credential-file",
+            credential_path.to_str().unwrap(),
+            "seed",
+            "--archive",
+            archive_path.to_str().unwrap(),
+            "--expected-archive-digest",
+            &archive_digest,
+            "--dry-run",
+            "--state-dir",
+            state_dir.to_str().unwrap(),
+            "-o",
+            "json",
+        ]);
+        assert!(cli.preflight().is_ok());
+        let crate::cli::Command::Seed(args) = &cli.command else {
+            panic!()
+        };
+        let effective = Effective {
+            name: "test".into(),
+            context: Context {
+                endpoint: "http://127.0.0.1:1/graphql".into(),
+                account: "alice".into(),
+                contract_profile: None,
+                namespace: None,
+                repository: None,
+                git_ref: None,
+                git_endpoint: None,
+                git_auth: None,
+                allow_loopback_http: false,
+                accounts: BTreeMap::from([(
+                    "alice".into(),
+                    Account {
+                        issuer: "test".into(),
+                        credential_source: "file".into(),
+                        auth: None,
+                    },
+                )]),
+            },
+            sources: BTreeMap::new(),
+        };
+
+        let preview = crate::seed::dispatch(&cli, &effective, args).unwrap();
+        assert_eq!(preview["resources"], 4);
+        assert_eq!(preview["submission"], "not-submitted");
+        assert_eq!(preview["targetComparison"], "not-performed");
+        assert_eq!(preview["groupMembership"], "not-inferred");
+        assert_eq!(preview["batches"][0]["end"], 1);
+        assert_eq!(preview["batches"][1]["start"], 1);
+        assert_eq!(preview["batches"][1]["end"], 3);
+        assert_eq!(preview["batches"][2]["start"], 3);
+        assert_eq!(preview["batches"][2]["end"], 4);
+        assert!(!state_dir.exists());
+    }
+    #[test]
     fn accepts_bounded_case_sensitive_authorization_group_identifiers() {
         let max_len = "x".repeat(256);
         let groups = [

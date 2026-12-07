@@ -79,13 +79,15 @@ group mapping are established.
 
 V2 acquisition and bundle validation do not imply target execution support.
 V2 target submission is currently blocked by a fail-closed preflight; it returns
-`UNSUPPORTED` (exit 6) before target writes and emits no success result. The default v2
-`--dry-run` is rejected before acquisition for the same reason. An explicitly
-selected v2 package/archive is validated before its target preflight rejects
-both dry-run and submission. Because the default `gs seed` source is the v2
-starter, an unqualified invocation returns `UNSUPPORTED` at this gate when its
-target reads and bundle acquisition succeed; it does not fall back to v1.
-`--dry-run` is currently supported only for explicitly selected v1 bundles.
+`UNSUPPORTED` (exit 6) before target writes and emits no success result. V2
+`--dry-run` verifies/acquires the bundle and returns a local resource/batch plan.
+It does not query GraphQL or Git, create a receipt, compare target conflicts,
+verify target capability, bind GraphQL and Git identities, or perform a
+permission review. Its output explicitly marks those checks unverified or not
+performed; it does not claim declared groups are caller membership. An
+unqualified invocation still defaults to the v2 starter and does not fall back
+to v1. JSON/YAML include full resource and batch details up to 16 MiB; table
+output gives a bounded summary.
 
 The v1 category reader and reviewed v0.1.0 trust pins remain available only
 when explicitly selecting a v1 package/archive. Use `--package
@@ -124,9 +126,13 @@ deadline, at most one in flight, 32 HTTP exchanges, at most three redirects per
 request, 1 MiB per metadata response and 128 MiB per archive. Interrupted downloads leave no completed cache
 entry; retry uses a fresh temporary file. No executable package content runs.
 
-Inputs: selected context/installation, namespace, repository and branch; explicit
-`--author-name` and `--author-email`; `--state-dir` for v1 execution; v1-only `--dry-run`,
-`--resume`, `--batch-size` (default 100, max 500), and `--batch-bytes` (default
+V1 target-read preview/submission inputs are a selected context, namespace,
+repository and branch plus explicit `--author-name` and `--author-email`.
+V2 local planning needs only a selected CLI context and bundle source; it does not
+use target selectors, author identity, or target credentials.
+`--state-dir` is for v1 execution; `--dry-run` supports v1 target-read preview
+or v2 local planning; `--resume` remains v1-only,
+`--batch-size` (default 100, max 500), and `--batch-bytes` (default
 4 MiB, max 8 MiB). Each accepted push contains at most one bounded batch.
 Namespace-free source bytes and parent-first inventory order are preserved.
 Parents are placed in earlier pushes and observed before children are submitted.
@@ -163,8 +169,8 @@ to stderr. Failures retain the protected receipt and any known submitted revisio
 
 For v1, dry-run acquires/verifies content, reads the target and reports exact
 digest, counts, identity, conflicts and batch boundaries, with no remote writes
-or receipt/worktree changes. V2 dry-run does not produce a preview result:
-default v2 is rejected before acquisition, and explicitly selected v2 content
-is rejected by target preflight after validation. Downloads and extraction use
-owned, bounded staging; no scripts, hooks, media, LFS or executable package
-content are permitted.
+or receipt/worktree changes. V2 dry-run reports only verified package inventory,
+per-resource digests/dependencies and bounded batch boundaries; target comparison
+is explicitly not performed. It creates no receipt or state directory and makes
+no GitStore requests. Downloads and extraction use owned, bounded staging; no
+scripts, hooks, media, LFS or executable package content are permitted.

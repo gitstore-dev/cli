@@ -1,4 +1,4 @@
-//! Resumable, submission-only import using an owned repository and public reads.
+//! Resumable v1 submission and read-only v2 planning.
 use crate::{
     cli::{Cli, SeedArgs},
     config::{self, Effective},
@@ -77,6 +77,147 @@ pub fn batches(package: &Package, count: usize, bytes: u64) -> Result<Vec<Batch>
         bytes: length,
     });
     Ok(result)
+}
+fn v2_batches(package: &bundle::V2Package, count: usize, bytes: u64) -> Result<Vec<Batch>> {
+    check(
+        count > 0 && bytes > 0 && !package.resources.is_empty(),
+        "invalid v2 batch limits or empty resource plan",
+    )?;
+    let mut result = Vec::new();
+    let mut start = 0;
+    let mut length = 0u64;
+    let mut in_batch = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    for (i, resource) in package.resources.iter().enumerate() {
+        check(
+            resource
+                .depends_on
+                .iter()
+                .all(|dependency| seen.contains(dependency)),
+            "v2 resource dependency is missing or unordered",
+        )?;
+        check(
+            seen.insert(resource.path.clone()),
+            "duplicate v2 resource path",
+        )?;
+        check(
+            resource.bytes <= bytes,
+            "one v2 resource exceeds batch bound",
+        )?;
+        let next_length = length
+            .checked_add(resource.bytes)
+            .ok_or_else(|| Error::usage("V2 batch byte count overflow"))?;
+        let dependency_in_batch = resource
+            .depends_on
+            .iter()
+            .any(|dependency| in_batch.contains(dependency));
+        if i > start && (i - start >= count || next_length > bytes || dependency_in_batch) {
+            result.push(Batch {
+                start,
+                end: i,
+                bytes: length,
+            });
+            start = i;
+            length = 0;
+            in_batch.clear();
+        }
+        length = length
+            .checked_add(resource.bytes)
+            .ok_or_else(|| Error::usage("V2 batch byte count overflow"))?;
+        check(length <= bytes, "v2 batch exceeds byte bound")?;
+        in_batch.insert(resource.path.clone());
+    }
+    result.push(Batch {
+        start,
+        end: package.resources.len(),
+        bytes: length,
+    });
+    Ok(result)
+}
+
+fn v2_preview(
+    package: &bundle::V2Package,
+    manifest_digest: Option<&str>,
+    count: usize,
+    bytes: u64,
+    format: crate::cli::Format,
+) -> Result<Value> {
+    let batches = v2_batches(package, count, bytes)?;
+    let detailed = matches!(format, crate::cli::Format::Json | crate::cli::Format::Yaml);
+    let mut resources = Vec::with_capacity(if detailed { package.resources.len() } else { 0 });
+    for resource in &package.resources {
+        let path = package.root.path().join(&resource.path);
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|_| Error::usage("Verified v2 resource is unavailable"))?;
+        check(
+            metadata.is_file()
+                && !metadata.file_type().is_symlink()
+                && metadata.len() == resource.bytes,
+            "verified v2 resource changed during preview",
+        )?;
+        let content =
+            fs::read(&path).map_err(|_| Error::usage("Verified v2 resource is unavailable"))?;
+        check(
+            content.len() as u64 == resource.bytes && bundle::hash(&content) == resource.sha256,
+            "verified v2 resource changed during preview",
+        )?;
+        if detailed {
+            resources.push(json!({
+                "path":resource.path,
+                "apiVersion":resource.api_version,
+                "kind":resource.kind,
+                "name":resource.name,
+                "bytes":resource.bytes,
+                "sha256":resource.sha256,
+                "dependsOn":resource.depends_on,
+            }));
+        }
+    }
+    let mut preview = json!({
+        "format":"gitstore.seed/v2",
+        "dataset":package.dataset,
+        "datasetVersion":package.version,
+        "selection":package.selection,
+        "archiveDigest":package.archive_digest,
+        "manifestDigest":manifest_digest,
+        "requirements":package.requirements,
+        "resources":package.resources.len(),
+        "planOnly":true,
+        "targetComparison":"not-performed",
+        "targetCapability":"not-verified",
+        "identityBinding":"not-verified",
+        "permissionReview":"not-performed",
+        "groupMembership":"not-inferred",
+        "submission":"not-submitted",
+        "materialization":"unobserved",
+        "admission":"unverified",
+        "readiness":"unverified",
+        "dryRun":true,
+    });
+    if detailed {
+        preview["resourcePlan"] = json!(resources);
+        preview["batches"] = json!(batches);
+        let serialized_len = match format {
+            crate::cli::Format::Json => serde_json::to_vec_pretty(&preview)
+                .map_err(|_| Error::usage("Cannot encode v2 preview"))?
+                .len(),
+            crate::cli::Format::Yaml => serde_saphyr::to_string(&preview)
+                .map_err(|_| Error::usage("Cannot encode v2 preview"))?
+                .len(),
+            _ => unreachable!("only JSON and YAML request detailed plans"),
+        };
+        if serialized_len.saturating_add(1024) > 16 * 1024 * 1024 {
+            return Err(Error::usage(
+                "V2 preview exceeds 16 MiB; use table output for a summary",
+            ));
+        }
+    } else {
+        preview["batchCount"] = json!(batches.len());
+        preview["batchSize"] = json!(count);
+        preview["batchBytes"] = json!(bytes);
+        preview["planDetails"] = json!("Use -o json or -o yaml for resource and batch details");
+    }
+    Ok(preview)
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -489,6 +630,25 @@ fn target_identity(target: &Value, namespace: &str, repository: &str) -> Result<
 }
 
 pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Value> {
+    let end = Instant::now() + cli.timeout();
+    let early_acquired = if args.dry_run {
+        Some(crate::seed_source::acquire(args, end)?)
+    } else {
+        None
+    };
+    if let Some(crate::seed_source::AcquiredPackage::V2 {
+        package,
+        manifest_digest,
+    }) = &early_acquired
+    {
+        return v2_preview(
+            package,
+            manifest_digest.as_deref(),
+            args.batch_size as usize,
+            args.batch_bytes as u64,
+            cli.format(),
+        );
+    }
     if !config::alpha12_or_later(effective.context.contract_profile.as_deref()) {
         return Err(Error::unsupported(
             "Seed requires the explicitly verified alpha.12 target contract, including repository-scoped namespace inference",
@@ -530,7 +690,6 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
         branch.starts_with("refs/heads/") && git2::Reference::is_valid_name(&branch),
         "seed ref must be a branch",
     )?;
-    let end = Instant::now() + cli.timeout();
     let client = graphql::Client::for_seed(
         &effective.context.endpoint,
         credentials::token(cli, effective)?,
@@ -539,7 +698,10 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
     let target = query(&client,"query SeedRepository($by:RepositoryBy!){repository(by:$by){id metadata{name namespace uid}}}".into(),json!({"by":{"namespacePath":{"namespace":namespace,"name":repository}}}))?;
     let target = &target["repository"];
     target_identity(target, namespace, repository)?;
-    let acquired = crate::seed_source::acquire(args, end)?;
+    let acquired = match early_acquired {
+        Some(acquired) => acquired,
+        None => crate::seed_source::acquire(args, end)?,
+    };
     let format = match &acquired {
         crate::seed_source::AcquiredPackage::V1(_) => "gitstore.seed/v1",
         crate::seed_source::AcquiredPackage::V2 { .. } => "gitstore.seed/v2",
@@ -850,6 +1012,79 @@ mod tests {
             submitted: 0,
             uids: BTreeMap::new(),
         }
+    }
+    fn v2_fixture() -> bundle::V2Package {
+        let root = bundle::temporary().unwrap();
+        let first = b"root resource";
+        let second = b"dependent resource";
+        fs::write(root.path().join("resources-root.md"), first).unwrap();
+        fs::write(root.path().join("resources-child.md"), second).unwrap();
+        bundle::V2Package {
+            root,
+            resources: vec![
+                bundle::V2Resource {
+                    path: "resources-root.md".into(),
+                    api_version: "catalog.gitstore.dev/v1beta1".into(),
+                    kind: "CategoryTaxonomy".into(),
+                    name: "root".into(),
+                    bytes: first.len() as u64,
+                    sha256: bundle::hash(first),
+                    depends_on: vec![],
+                },
+                bundle::V2Resource {
+                    path: "resources-child.md".into(),
+                    api_version: "catalog.gitstore.dev/v1beta1".into(),
+                    kind: "CategoryTaxonomy".into(),
+                    name: "child".into(),
+                    bytes: second.len() as u64,
+                    sha256: bundle::hash(second),
+                    depends_on: vec!["resources-root.md".into()],
+                },
+            ],
+            archive_digest: format!("sha256:{}", "a".repeat(64)),
+            dataset: "fixture".into(),
+            selection: "example".into(),
+            version: "1.0.0".into(),
+            requirements: json!({"groups":["system:group:readers"]}),
+        }
+    }
+    #[test]
+    fn v2_preview_is_bounded_dependency_ordered_and_rechecks_staged_content() {
+        let package = v2_fixture();
+        let preview = v2_preview(&package, None, 10, 1024, crate::cli::Format::Json).unwrap();
+        assert_eq!(preview["format"], "gitstore.seed/v2");
+        assert_eq!(preview["planOnly"], true);
+        assert_eq!(preview["submission"], "not-submitted");
+        assert_eq!(preview["targetComparison"], "not-performed");
+        assert_eq!(preview["identityBinding"], "not-verified");
+        assert_eq!(preview["permissionReview"], "not-performed");
+        assert_eq!(preview["groupMembership"], "not-inferred");
+        assert_eq!(preview["requirements"]["groups"][0], "system:group:readers");
+        assert_eq!(preview["resourcePlan"].as_array().unwrap().len(), 2);
+        assert_eq!(preview["batches"].as_array().unwrap().len(), 2);
+        assert_eq!(preview["batches"][0]["start"], 0);
+        assert_eq!(preview["batches"][0]["end"], 1);
+        assert_eq!(preview["batches"][1]["start"], 1);
+        assert_eq!(preview["batches"][1]["end"], 2);
+        let table = v2_preview(&package, None, 10, 1024, crate::cli::Format::Table).unwrap();
+        assert_eq!(table["batchCount"], 2);
+        assert!(table.get("resourcePlan").is_none());
+        let yaml = v2_preview(&package, None, 10, 1024, crate::cli::Format::Yaml).unwrap();
+        assert_eq!(yaml["resourcePlan"].as_array().unwrap().len(), 2);
+        assert!(v2_batches(&package, 10, 1).is_err());
+        assert!(v2_batches(&package, 0, 1024).is_err());
+
+        fs::write(
+            package.root.path().join("resources-child.md"),
+            "changed content",
+        )
+        .unwrap();
+        assert!(
+            v2_preview(&package, None, 10, 1024, crate::cli::Format::Json)
+                .unwrap_err()
+                .message
+                .contains("changed during preview")
+        );
     }
     #[test]
     fn deterministic_plan_parent_batches_and_lost_reply_prefix() {
