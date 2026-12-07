@@ -27,9 +27,10 @@ cargo test -p gs --test seed_cli
 
 It verifies that the implicit default remains package-unset, that
 `--selection full` is preserved for source resolution, explicit v1 package and
-archive parsing, and that default v2 `--dry-run` fails with `UNSUPPORTED` and
-empty stdout before network/config access. The acquisition source tests resolve
-the package-unset starter/full choices to distinct v2 references and pinned
+archive parsing. V2 `--dry-run` produces a partial local-only plan with explicit
+unchecked target, identity, authorization, conflict and deployment status; it
+makes no GitStore requests. The acquisition source tests resolve the
+package-unset starter/full choices to distinct v2 references and pinned
 identities. These checks do not make a digest authenticate its publisher or
 prove that a deployed target supports the package.
 The GitStore `v0.1.0-alpha.13` schema reference is source-level contract evidence
@@ -44,10 +45,26 @@ source commit was `99dc78758964952d3c1b5f8b5caa7ab34dc3a558`. This verifies
 published artifact bytes and bundle validation, not live target compatibility
 or RBAC authorization.
 
-The v2 target gate remains fail-closed. For explicitly selected v2 content,
-target preflight returns `UNSUPPORTED` (exit 6) after verified acquisition and before
-submission/receipt creation; no successful `SeedResult` is produced. This is
-source-level/simulated target evidence, not live deployment verification.
+Category-only v2 packages with empty `requirements.groups` now use the v1
+seed-owned Git workspace, target reads, bounded batches, durable receipt and
+resume-prefix reconciliation. The path requires the operator-selected alpha.12
+contract profile, checks GraphQL repository identity and branch/namespace
+conflicts, relies on server authorization at each Git push, and observes
+materialized categories before dependent batches proceed. It does not bind
+GraphQL and Git identities, independently discover deployment capabilities or
+perform permission review; admission and readiness remain unverified. No
+controlled GraphQL-plus-Git end-to-end or live deployment test has been run.
+
+Role/RoleBinding packages and any package with nonempty `requirements.groups`
+remain fail-closed before target writes. Merged GitStore group semantics do not
+provide a caller-principal binding or make AccessReview-supplied groups trusted
+membership evidence. The opt-in
+`seed_images::future_data_v2_group_contract_bundle_is_consumable` test passed
+against the generated v0.2.0 data fixture (archive SHA-256
+`1836d8903b4bbabff432c0050feb1c3db2378e084784871f2ab7c4b2357e2a4f`): the CLI
+accepts `system:group:demo-readers` as a group identifier but does not remove
+the RBAC submission gate. This is bundle-consumer evidence only, not a
+publishable artifact or target-authorization test.
 
 The actual GHCR OCI acquisition test also passed:
 
