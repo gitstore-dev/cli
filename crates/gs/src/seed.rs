@@ -249,20 +249,20 @@ fn v2_preview(
 }
 
 fn v2_submission_preflight(package: &bundle::V2Package) -> Result<()> {
-    if package.resources.iter().any(|resource| {
-        resource.api_version != "catalog.gitstore.dev/v1beta1"
-            || resource.kind != "CategoryTaxonomy"
-    }) {
-        return Err(Error::unsupported(
-            "v2 Role and RoleBinding writes require a target-side authorization review and resource-specific observation path",
-        ));
-    }
     if !package.requirements["groups"]
         .as_array()
         .is_some_and(Vec::is_empty)
     {
         return Err(Error::unsupported(
-            "v2 requirements.groups cannot be treated as authenticated membership; trusted target identity and membership evidence are not available",
+            "v2 Group subjects cannot be submitted: the public API has no authoritative trusted Group-resolution and membership query; Actor.groups is profile data and supplied accessReview groups are hypothetical. No RBAC writes were attempted",
+        ));
+    }
+    if package.resources.iter().any(|resource| {
+        resource.api_version != "catalog.gitstore.dev/v1beta1"
+            || resource.kind != "CategoryTaxonomy"
+    }) {
+        return Err(Error::unsupported(
+            "v2 Role/RoleBinding submission is not qualified by the selected alpha.12 target profile and has no CLI mutation, conflict/readback or receipt path. Creating a Role can activate existing unresolved bindings; no RBAC writes were attempted",
         ));
     }
     Ok(())
@@ -629,11 +629,19 @@ fn observe(
     }
     Ok(())
 }
-fn add(index: &mut git2::Index, repo: &Repository, package: &Package, path: &str) -> Result<()> {
+fn add(
+    index: &mut git2::Index,
+    repo: &Repository,
+    package: &Package,
+    path: &str,
+    record: Option<&bundle::Record>,
+) -> Result<()> {
     let content = local(fs::read(package.root.path().join(path)))?;
-    if let Some(record) = package.records.iter().find(|record| record.path == path) {
+    if let Some(record) = record {
         check(
-            content.len() as u64 == record.bytes && bundle::hash(&content) == record.sha256,
+            record.path == path
+                && content.len() as u64 == record.bytes
+                && bundle::hash(&content) == record.sha256,
             "verified seed resource changed while preparing commit",
         )?;
     }
@@ -701,11 +709,11 @@ fn plan_commits_named(
         deadline(end)?;
         if i == 0 {
             for notice in &package.notice_files {
-                add(&mut index, repo, package, notice)?;
+                add(&mut index, repo, package, notice, None)?;
             }
         }
         for record in &package.records[batch.start..batch.end] {
-            add(&mut index, repo, package, &record.path)?;
+            add(&mut index, repo, package, &record.path, Some(record))?;
         }
         let id = g(index.write_tree_to(repo))?;
         let tree = g(repo.find_tree(id))?;
@@ -946,8 +954,12 @@ fn execute_package(
         scope["packageFormat"] = json!("gitstore.seed/v2");
         scope["dataset"] = json!(dataset);
     }
-    let scratch = bundle::temporary()?;
-    let requested = if args.dry_run {
+    let scratch = if args.dry_run {
+        Some(bundle::temporary()?)
+    } else {
+        None
+    };
+    let requested = if let Some(scratch) = &scratch {
         scratch.path()
     } else {
         args.state_dir
@@ -1192,9 +1204,136 @@ fn execute_package(
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/support/git_http.rs"]
+mod git_http_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use clap::Parser;
+    use std::{
+        os::unix::fs::PermissionsExt,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        thread::{self, JoinHandle},
+    };
+    struct GraphqlFixture {
+        endpoint: String,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl GraphqlFixture {
+        fn start(remote_path: &Path, expected: BTreeMap<String, Value>) -> Self {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}/graphql", server.server_addr());
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread_stop = stop.clone();
+            let remote_path = remote_path.to_owned();
+            let thread = thread::spawn(move || {
+                while !thread_stop.load(Ordering::Relaxed) {
+                    let Some(mut request) = server.recv_timeout(Duration::from_millis(50)).unwrap()
+                    else {
+                        continue;
+                    };
+                    let mut body = String::new();
+                    request.as_reader().read_to_string(&mut body).unwrap();
+                    let request_value: Value = serde_json::from_str(&body).unwrap();
+                    let query = request_value["query"].as_str().unwrap_or_default();
+                    let repo = Repository::open_bare(&remote_path).unwrap();
+                    let head = repo
+                        .find_reference("refs/heads/main")
+                        .ok()
+                        .and_then(|reference| reference.target());
+                    let tree = head.and_then(|id| repo.find_commit(id).ok()?.tree().ok());
+                    let file_matches = |item: &Value| {
+                        tree.as_ref()
+                            .and_then(|tree| {
+                                let entry =
+                                    tree.get_path(Path::new(item["path"].as_str()?)).ok()?;
+                                let blob = repo.find_blob(entry.id()).ok()?;
+                                let expected = item["gitContent"].as_str()?;
+                                Some(blob.content() == expected.as_bytes())
+                            })
+                            .unwrap_or(false)
+                    };
+                    let response = if query.contains("SeedNames") {
+                        let edges = expected
+                            .values()
+                            .filter(|item| file_matches(item))
+                            .map(|item| json!({"node":{"metadata":{"name":item["name"]}}}))
+                            .collect::<Vec<_>>();
+                        json!({"data":{"categories":{
+                            "edges":edges,
+                            "pageInfo":{"hasNextPage":false,"endCursor":null}
+                        }}})
+                    } else if query.contains("SeedObserve") {
+                        let mut data = serde_json::Map::new();
+                        for index in 0..10 {
+                            let Some(name) =
+                                request_value["variables"][format!("n{index}")].as_str()
+                            else {
+                                break;
+                            };
+                            let value = expected.get(name).and_then(|item| {
+                                if !file_matches(item) {
+                                    return None;
+                                }
+                                let parent =
+                                    item["parent"].as_str().map(|parent| json!({"name":parent}));
+                                Some(json!({
+                                    "apiVersion":"catalog.gitstore.dev/v1beta1",
+                                    "kind":"CategoryTaxonomy",
+                                    "metadata":{
+                                        "name":name,
+                                        "namespace":"shop",
+                                        "uid":format!("uid-{name}"),
+                                        "labels":item["labels"],
+                                        "annotations":item["annotations"]
+                                    },
+                                    "status":{"lastAppliedRevision":format!(
+                                        "main@sha1:{}",
+                                        head.unwrap()
+                                    )},
+                                    "spec":{"title":item["title"],"parentRef":parent},
+                                    "body":item["body"]
+                                }))
+                            });
+                            data.insert(format!("r{index}"), value.unwrap_or(Value::Null));
+                        }
+                        json!({"data":data})
+                    } else {
+                        json!({"errors":[{"message":"unexpected seed query"}]})
+                    };
+                    request
+                        .respond(
+                            tiny_http::Response::from_string(response.to_string()).with_header(
+                                tiny_http::Header::from_bytes("Content-Type", "application/json")
+                                    .unwrap(),
+                            ),
+                        )
+                        .unwrap();
+                }
+            });
+            Self {
+                endpoint,
+                stop,
+                thread: Some(thread),
+            }
+        }
+    }
+
+    impl Drop for GraphqlFixture {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                thread.join().unwrap();
+            }
+        }
+    }
     fn args() -> SeedArgs {
         let cli = Cli::parse_from([
             "gs",
@@ -1222,8 +1361,16 @@ mod tests {
             uids: BTreeMap::new(),
         }
     }
+    fn test_tempdir() -> tempfile::TempDir {
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        fs::create_dir_all(&target).unwrap();
+        tempfile::Builder::new()
+            .prefix("gs-seed-test-")
+            .tempdir_in(target)
+            .unwrap()
+    }
     fn v2_fixture() -> bundle::V2Package {
-        let root = bundle::temporary().unwrap();
+        let root = test_tempdir();
         let license = b"MIT License\n";
         let first = b"---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: CategoryTaxonomy\nmetadata:\n  name: root\n  labels:\n    tier: root\nspec:\n  title: Root\n---\nRoot";
         let second = b"---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: CategoryTaxonomy\nmetadata:\n  name: child\nspec:\n  title: Child\n  parentRef:\n    name: root\n---\nChild";
@@ -1346,7 +1493,7 @@ mod tests {
             v2_submission_preflight(&package)
                 .unwrap_err()
                 .message
-                .contains("requirements.groups")
+                .contains("authoritative trusted Group-resolution")
         );
 
         let mut package = v2_fixture();
@@ -1355,7 +1502,7 @@ mod tests {
             v2_submission_preflight(&package)
                 .unwrap_err()
                 .message
-                .contains("Role and RoleBinding")
+                .contains("selected alpha.12 target profile")
         );
     }
 
@@ -1420,6 +1567,147 @@ mod tests {
             .contains("notice changed")
         );
         assert!(saved.commits.is_empty());
+    }
+
+    #[test]
+    fn v2_submission_resumes_after_lost_git_reply_without_duplicate_pushes() {
+        let sandbox = test_tempdir();
+        let remote_path = sandbox.path().join("remote.git");
+        let remote_repo = Repository::init_bare(&remote_path).unwrap();
+        let git = git_http_fixture::HttpGit::new(&remote_path, git_http_fixture::Auth::Bearer);
+        let (package, dataset) =
+            v2_category_package(v2_fixture(), Some("sha256:manifest".into())).unwrap();
+        let expected = package
+            .records
+            .iter()
+            .map(|record| {
+                let content = fs::read_to_string(package.root.path().join(&record.path)).unwrap();
+                let (_, body) = bundle::document(&content).unwrap();
+                let metadata = &package.expected_metadata[&record.name];
+                (
+                    record.name.clone(),
+                    json!({
+                        "path":record.path,
+                        "name":record.name,
+                        "title":record.title,
+                        "parent":record.parent,
+                        "body":body,
+                        "gitContent":content,
+                        "labels":metadata.get("labels").cloned().unwrap_or_else(|| json!({})),
+                        "annotations":metadata.get("annotations").cloned().unwrap_or_else(|| json!({}))
+                    }),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let graphql = GraphqlFixture::start(&remote_path, expected);
+        let credential_path = sandbox.path().join("git-secret.json");
+        fs::write(&credential_path, r#"{"token":"synthetic-git-token"}"#).unwrap();
+        fs::set_permissions(&credential_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let config_path = sandbox.path().join("config.toml");
+        fs::write(
+            &config_path,
+            format!(
+                r#"version=1
+current_context="one"
+[contexts.one]
+endpoint="{}"
+account="alice"
+namespace="shop"
+repository="catalog"
+ref="main"
+allow_loopback_http=true
+contract_profile="{}"
+git_endpoint="{}"
+[contexts.one.accounts.alice]
+issuer="test"
+[contexts.one.git_auth]
+mechanism="bearer"
+account="git"
+issuer="fixture"
+credential_file={:?}
+"#,
+                graphql.endpoint,
+                config::ALPHA12,
+                git.endpoint,
+                credential_path.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let config_cli = Cli::parse_from(["gs", "context", "show"]);
+        let effective = config::load(&config_path)
+            .unwrap()
+            .effective(&config_cli)
+            .unwrap();
+        let url = format!("{}/shop/catalog.git", git.endpoint);
+        let target = json!({"id":"catalog-id","metadata":{"uid":"catalog-uid"}});
+        let namespace = "shop";
+        let repository = "catalog";
+        let run = |resume: bool| {
+            let state_dir = sandbox.path().join("state");
+            let mut argv = vec![
+                "gs".to_owned(),
+                "seed".to_owned(),
+                "--state-dir".to_owned(),
+                state_dir.to_string_lossy().into_owned(),
+                "--author-name".to_owned(),
+                "Operator".to_owned(),
+                "--author-email".to_owned(),
+                "operator@example.test".to_owned(),
+            ];
+            if resume {
+                argv.push("--resume".into());
+            }
+            let cli = Cli::parse_from(argv);
+            let crate::cli::Command::Seed(args) = cli.command else {
+                unreachable!()
+            };
+            execute_package(
+                PreparedTarget {
+                    effective: &effective,
+                    args: &args,
+                    namespace,
+                    repository,
+                    url: url.clone(),
+                    branch: "refs/heads/main".into(),
+                    client: graphql::Client::anonymous(&graphql.endpoint, Duration::from_secs(30))
+                        .unwrap(),
+                    target: &target,
+                    end: Instant::now() + Duration::from_secs(30),
+                },
+                v2_category_package(v2_fixture(), Some("sha256:manifest".into()))
+                    .unwrap()
+                    .0,
+                Some(dataset.clone()),
+            )
+        };
+        *git.mode.lock().unwrap() = git_http_fixture::Mode::LostResponse;
+        let lost = run(false).unwrap_err();
+        assert_eq!(lost.submission.as_deref(), Some("unknown"));
+        assert_eq!(remote_repo.references().unwrap().count(), 1);
+        *git.mode.lock().unwrap() = git_http_fixture::Mode::Normal;
+        let resumed = run(true).unwrap();
+        assert_eq!(resumed["submission"], "accepted");
+        assert_eq!(resumed["materialization"], "observed");
+        assert_eq!(resumed["acceptedBatches"], 2);
+        assert_eq!(resumed["newPushes"], 1);
+        assert_eq!(
+            git.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| call.as_str() == "/prefix/shop/catalog.git/git-receive-pack")
+                .count(),
+            2
+        );
+        assert_eq!(
+            remote_repo
+                .find_reference("refs/heads/main")
+                .unwrap()
+                .target()
+                .unwrap()
+                .to_string(),
+            resumed["revision"].as_str().unwrap()
+        );
     }
 
     #[test]
@@ -1612,7 +1900,7 @@ mod tests {
         package.resources[0].kind = "RoleBinding".into();
         let error = v2_submission_preflight(&package).unwrap_err();
         assert_eq!(error.code, "UNSUPPORTED");
-        assert!(error.message.contains("Role and RoleBinding"));
+        assert!(error.message.contains("selected alpha.12 target profile"));
         assert_eq!(writes.get(), 0);
         v2_submission_preflight(&v2_fixture()).unwrap();
         submit().unwrap();

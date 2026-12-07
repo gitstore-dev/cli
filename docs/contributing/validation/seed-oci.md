@@ -52,13 +52,21 @@ contract profile, checks GraphQL repository identity and branch/namespace
 conflicts, relies on server authorization at each Git push, and observes
 materialized categories before dependent batches proceed. It does not bind
 GraphQL and Git identities, independently discover deployment capabilities or
-perform permission review; admission and readiness remain unverified. No
-controlled GraphQL-plus-Git end-to-end or live deployment test has been run.
+perform permission review; admission and readiness remain unverified. The
+controlled `seed::tests::v2_submission_resumes_after_lost_git_reply_without_duplicate_pushes`
+test runs the complete submission workflow against loopback GraphQL and
+libgit2-backed Git HTTP fixtures, loses the first push reply, resumes from the
+receipt, observes both resources and verifies only the unaccepted batch is
+pushed. This is simulated contract evidence, not a live GitStore deployment
+test.
 
 Role/RoleBinding packages and any package with nonempty `requirements.groups`
 remain fail-closed before target writes. Merged GitStore group semantics do not
-provide a caller-principal binding or make AccessReview-supplied groups trusted
-membership evidence. The opt-in
+provide an authoritative Group-subject resolution/membership query. This does
+not block server-authorized mutations because the CLI must not substitute a
+caller-membership check for per-request authorization. The selected alpha.12
+target profile does not qualify RBAC, and the CLI has no RBAC mutation,
+conflict/readback or receipt path. The opt-in
 `seed_images::future_data_v2_group_contract_bundle_is_consumable` test passed
 against the generated v0.2.0 data fixture (archive SHA-256
 `1836d8903b4bbabff432c0050feb1c3db2378e084784871f2ab7c4b2357e2a4f`): the CLI
@@ -78,10 +86,13 @@ and artifact verification only; it is not deployed-target compatibility or
 authorization evidence.
 
 The v2 RBAC demo remains an explicit access-grant opt-in, not part of category
-seeding. Current public GraphQL evidence does not establish the authenticated
-current principal required for permission review, nor authoritative
-identity-provider group existence/mapping. Those requirements remain fail-closed
-before writes. No deployed-target RBAC support is claimed.
+seeding. The actual Group-subject existence, trusted provider mapping and
+membership cannot be authoritatively verified through current public GraphQL.
+Role creation additionally needs conflict checks because it can activate
+existing unresolved RoleBindings. The smallest upstream unblock is a released,
+versioned RBAC target profile plus a public, complete Group-resolution result
+with trusted mapping and membership/revision evidence. No deployed-target RBAC
+support is claimed.
 
 ## Dependency decision
 
