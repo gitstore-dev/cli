@@ -374,6 +374,9 @@ pub struct SeedArgs {
     pub dry_run: bool,
     #[arg(long, requires = "state_dir", conflicts_with = "dry_run")]
     pub resume: bool,
+    /// Operator attestation for a required Group; repeat with the exact identifier.
+    #[arg(long, action = clap::ArgAction::Append)]
+    pub attest_group: Vec<String>,
     /// Required for v1 target reads/submission; unused by a v2 local preview.
     #[arg(long, default_value = "")]
     pub author_name: String,

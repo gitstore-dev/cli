@@ -1,4 +1,5 @@
 use serde::Serialize;
+use serde_json::Value;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Error {
@@ -11,7 +12,9 @@ pub struct Error {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub submission: Option<String>,
+    pub submission: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Box<Value>>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub local_identity: Option<Box<LocalIdentity>>,
 }
@@ -36,6 +39,7 @@ impl Error {
             retryable: false,
             revision: None,
             submission: None,
+            progress: None,
             local_identity: None,
         }
     }
@@ -62,6 +66,10 @@ impl Error {
     }
     pub fn uncertain(mut self) -> Self {
         self.submission = Some("unknown".into());
+        self
+    }
+    pub fn with_progress(mut self, progress: Value) -> Self {
+        self.progress = Some(Box::new(progress));
         self
     }
 }

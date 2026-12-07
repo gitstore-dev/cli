@@ -487,7 +487,7 @@ pub fn verify(archive: &Path, expected: &str, selection: &str, end: Instant) -> 
 
 const V2_FORMAT: &str = "gitstore.seed/v2";
 const V2_CATEGORY_API: &str = "catalog.gitstore.dev/v1beta1";
-const V2_RBAC_API: &str = "rbac.authorization.gitstore.dev/v1beta1";
+pub(crate) const V2_RBAC_API: &str = "rbac.authorization.gitstore.dev/v1beta1";
 const V2_CAPABILITY: &str = "repository-scoped-namespace-inference";
 const V2_REPOSITORY: &str = "https://github.com/gitstore-dev/data";
 
@@ -538,11 +538,18 @@ fn v2_path_limit(path: &str) -> Result<u64> {
     if path.starts_with("categories/") {
         return path_limit(path);
     }
-    if let Some(name) = path.strip_prefix("datasets/rbac-demo/") {
+    if let Some(rest) = path.strip_prefix("datasets/") {
+        let parts: Vec<_> = rest.split('/').collect();
+        let (file, directories) = parts
+            .split_last()
+            .ok_or_else(|| invalid("unsafe resource path"))?;
         check(
-            !name.contains('/')
-                && name.ends_with(".yaml")
-                && valid_component(name.trim_end_matches(".yaml")),
+            !directories.is_empty()
+                && directories
+                    .iter()
+                    .all(|component| valid_component(component))
+                && file.ends_with(".yaml")
+                && valid_component(file.trim_end_matches(".yaml")),
             "unsafe resource path",
         )?;
         return Ok(64 * 1024);
@@ -1924,6 +1931,8 @@ pub(crate) mod tests {
     }
     #[test]
     fn accepts_v2_resources_without_optional_path_components() {
+        assert!(v2_path_limit("datasets/another-dataset/access/reader.yaml").is_ok());
+        assert!(v2_path_limit("datasets/../outside/reader.yaml").is_err());
         let mut files = v2_files();
         let path_map = [
             ("resources/catalog/root.md", "resources/root.md"),
