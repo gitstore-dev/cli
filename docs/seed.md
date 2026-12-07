@@ -56,9 +56,14 @@ such as the category full package.
 The v2 RBAC demo is never selected by default. Role/RoleBinding resources and
 any package with nonempty `requirements.groups` remain fail-closed before
 writes. Merged GitStore PR #657 documents standard group identities, but
-`Actor.groups` is profile data, AccessReview-supplied groups are hypothetical,
-and no endpoint binds the Git push credential to an authenticated GraphQL
-principal. No group membership or permission grant is inferred.
+the public API has no authoritative, complete Group-subject resolution and
+membership query. `Actor.groups` is profile data, and AccessReview-supplied
+groups are hypothetical. Public RBAC mutations authorize each request as its
+actual GraphQL principal; caller identity binding is not the reason for this
+gate. The selected alpha.12 profile does not qualify RBAC, and the CLI has no
+RBAC mutation/conflict/readback/receipt path. Creating a Role could activate
+existing unresolved RoleBindings, so Role-only imports also need target-aware
+conflict checks. No group or permission grant is inferred.
 
 V2 acquisition, bundle validation, category-only submission/resume, and a
 local plan-only dry-run are implemented. The v2 `--dry-run` reports verified
