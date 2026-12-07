@@ -1,4 +1,4 @@
-//! Resumable v1 submission and read-only v2 planning.
+//! Resumable seed submission for v1 and supported v2 category packages.
 use crate::{
     cli::{Cli, SeedArgs},
     config::{self, Effective},
@@ -42,11 +42,12 @@ pub struct Batch {
 pub fn batches(package: &Package, count: usize, bytes: u64) -> Result<Vec<Batch>> {
     let mut result = Vec::new();
     let mut start = 0;
-    let mut length = ["LICENSE", "LICENSE-SHOPIFY"]
-        .iter()
-        .try_fold(0u64, |total, path| {
-            Ok::<_, Error>(total + local(fs::metadata(package.root.path().join(path)))?.len())
-        })?;
+    let mut length = 0u64;
+    for path in &package.notice_files {
+        length = length
+            .checked_add(local(fs::metadata(package.root.path().join(path)))?.len())
+            .ok_or_else(|| Error::usage("Seed batch byte count overflow"))?;
+    }
     let mut in_batch = BTreeSet::new();
     for (i, record) in package.records.iter().enumerate() {
         check(record.bytes <= bytes, "one category exceeds batch bound")?;
@@ -85,7 +86,11 @@ fn v2_batches(package: &bundle::V2Package, count: usize, bytes: u64) -> Result<V
     )?;
     let mut result = Vec::new();
     let mut start = 0;
-    let mut length = 0u64;
+    let mut length = package.notices.iter().try_fold(0u64, |total, notice| {
+        total
+            .checked_add(notice.bytes)
+            .ok_or_else(|| Error::usage("V2 batch byte count overflow"))
+    })?;
     let mut in_batch = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for (i, resource) in package.resources.iter().enumerate() {
@@ -145,6 +150,23 @@ fn v2_preview(
     let batches = v2_batches(package, count, bytes)?;
     let detailed = matches!(format, crate::cli::Format::Json | crate::cli::Format::Yaml);
     let mut resources = Vec::with_capacity(if detailed { package.resources.len() } else { 0 });
+    for notice in &package.notices {
+        let path = package.root.path().join(&notice.path);
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|_| Error::usage("Verified v2 notice is unavailable"))?;
+        check(
+            metadata.is_file()
+                && !metadata.file_type().is_symlink()
+                && metadata.len() == notice.bytes,
+            "verified v2 notice changed during preview",
+        )?;
+        let content =
+            fs::read(&path).map_err(|_| Error::usage("Verified v2 notice is unavailable"))?;
+        check(
+            content.len() as u64 == notice.bytes && bundle::hash(&content) == notice.sha256,
+            "verified v2 notice changed during preview",
+        )?;
+    }
     for resource in &package.resources {
         let path = package.root.path().join(&resource.path);
         let metadata = fs::symlink_metadata(&path)
@@ -183,10 +205,16 @@ fn v2_preview(
         "requirements":package.requirements,
         "resources":package.resources.len(),
         "planOnly":true,
+        "previewCompleteness":"partial-local-only",
+        "importSafety":"not-established",
         "targetComparison":"not-performed",
+        "targetIdentity":"not-checked",
         "targetCapability":"not-verified",
         "identityBinding":"not-verified",
+        "authorization":"not-reviewed",
         "permissionReview":"not-performed",
+        "conflicts":"not-checked",
+        "deploymentQualification":"not-checked",
         "groupMembership":"not-inferred",
         "submission":"not-submitted",
         "materialization":"unobserved",
@@ -218,6 +246,94 @@ fn v2_preview(
         preview["planDetails"] = json!("Use -o json or -o yaml for resource and batch details");
     }
     Ok(preview)
+}
+
+fn v2_submission_preflight(package: &bundle::V2Package) -> Result<()> {
+    if package.resources.iter().any(|resource| {
+        resource.api_version != "catalog.gitstore.dev/v1beta1"
+            || resource.kind != "CategoryTaxonomy"
+    }) {
+        return Err(Error::unsupported(
+            "v2 Role and RoleBinding writes require a target-side authorization review and resource-specific observation path",
+        ));
+    }
+    if !package.requirements["groups"]
+        .as_array()
+        .is_some_and(Vec::is_empty)
+    {
+        return Err(Error::unsupported(
+            "v2 requirements.groups cannot be treated as authenticated membership; trusted target identity and membership evidence are not available",
+        ));
+    }
+    Ok(())
+}
+
+fn v2_category_package(
+    package: bundle::V2Package,
+    manifest_digest: Option<String>,
+) -> Result<(Package, String)> {
+    v2_submission_preflight(&package)?;
+    let mut records = Vec::with_capacity(package.resources.len());
+    let mut expected_metadata = BTreeMap::new();
+    for resource in &package.resources {
+        let content = local(fs::read(package.root.path().join(&resource.path)))?;
+        check(
+            content.len() as u64 == resource.bytes && bundle::hash(&content) == resource.sha256,
+            "verified v2 resource changed before submission",
+        )?;
+        let text = std::str::from_utf8(&content)
+            .map_err(|_| Error::usage("Verified v2 category is not UTF-8"))?;
+        let (frontmatter, _) = bundle::document(text)?;
+        let parent = frontmatter["spec"]["parentRef"]["name"]
+            .as_str()
+            .map(str::to_owned);
+        let mut metadata = json!({});
+        for field in ["labels", "annotations"] {
+            if let Some(value) = frontmatter["metadata"].get(field) {
+                metadata[field] = value.clone();
+            }
+        }
+        expected_metadata.insert(resource.name.clone(), metadata);
+        records.push(bundle::Record {
+            id: frontmatter["metadata"]["annotations"]["taxonomy.shopify.com/id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            name: resource.name.clone(),
+            title: frontmatter["spec"]["title"]
+                .as_str()
+                .ok_or_else(|| Error::usage("Verified v2 category has no title"))?
+                .to_owned(),
+            parent,
+            path: resource.path.clone(),
+            bytes: resource.bytes,
+            sha256: resource.sha256.clone(),
+        });
+    }
+    let dataset = package.dataset;
+    Ok((
+        Package {
+            root: package.root,
+            records,
+            expected_metadata,
+            notice_files: package
+                .notices
+                .iter()
+                .map(|notice| notice.path.clone())
+                .collect(),
+            notice_digests: package
+                .notices
+                .iter()
+                .map(|notice| (notice.path.clone(), (notice.bytes, notice.sha256.clone())))
+                .collect(),
+            archive_digest: package.archive_digest,
+            manifest_digest,
+            selection: package.selection,
+            version: package.version,
+            requirements: package.requirements,
+        },
+        dataset,
+    ))
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -384,6 +500,31 @@ fn observation_data(reply: graphql::Reply, count: usize) -> Result<Value> {
         _ => Err(Error::remote("Seed observation returned no data")),
     }
 }
+fn observation_request(
+    namespace: &str,
+    records: &[bundle::Record],
+    include_metadata: bool,
+) -> (String, Value) {
+    let mut variables = json!({"namespace":namespace});
+    let mut params = String::new();
+    let mut fields = String::new();
+    for (i, record) in records.iter().enumerate() {
+        params.push_str(&format!(",$n{i}:String!"));
+        variables[format!("n{i}")] = json!(record.name);
+        let resource_fields = if include_metadata {
+            "apiVersion kind metadata{name namespace uid labels annotations} status{lastAppliedRevision}"
+        } else {
+            "metadata{name namespace uid revision}"
+        };
+        fields.push_str(&format!(
+            "r{i}:category(by:{{namespacePath:{{namespace:$namespace,name:$n{i}}}}}){{{resource_fields} spec{{title parentRef{{name}}}} body}}"
+        ));
+    }
+    (
+        format!("query SeedObserve($namespace:String!{params}){{{fields}}}"),
+        variables,
+    )
+}
 fn observe(
     client: &graphql::Client,
     namespace: &str,
@@ -394,25 +535,22 @@ fn observe(
     end: Instant,
 ) -> Result<()> {
     for records in package.records[batch.start..batch.end].chunks(10) {
-        let mut variables = json!({"namespace":namespace});
-        let mut params = String::new();
-        let mut fields = String::new();
-        for (i, record) in records.iter().enumerate() {
-            params.push_str(&format!(",$n{i}:String!"));
-            variables[format!("n{i}")] = json!(record.name);
-            fields.push_str(&"rINDEX:category(by:{namespacePath:{namespace:$namespace,name:$nINDEX}}){metadata{name namespace uid revision} spec{title parentRef{name}} body}".replace("INDEX",&i.to_string()));
-        }
+        let (query_text, variables) =
+            observation_request(namespace, records, !package.expected_metadata.is_empty());
         loop {
             deadline(end)?;
-            let reply=client.execute(&graphql::validate(json!({
-                "query":format!("query SeedObserve($namespace:String!{params}){{{fields}}}"),"variables":variables
+            let reply = client.execute(&graphql::validate(json!({
+                "query":query_text,"variables":variables
             }))?)?;
             let value = observation_data(reply, records.len())?;
             let mut pending = false;
             let mut observed = Vec::new();
             for (i, record) in records.iter().enumerate() {
                 let resource = &value[format!("r{i}")];
-                if resource.is_null() {
+                let uses_last_applied_revision = !package.expected_metadata.is_empty();
+                if resource.is_null()
+                    || (uses_last_applied_revision && resource["status"].is_null())
+                {
                     pending = true;
                     continue;
                 }
@@ -422,11 +560,15 @@ fn observe(
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| Error::remote("Missing observed seed UID"))?;
-                let differences = [
-                    (
-                        "source revision",
-                        resource["metadata"]["revision"] != revision,
-                    ),
+                let source_revision = if uses_last_applied_revision {
+                    resource["status"]["lastAppliedRevision"].as_str()
+                } else {
+                    resource["metadata"]["revision"].as_str()
+                }
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| Error::remote("Missing observed seed source revision"))?;
+                let mut differences = [
+                    ("source revision", source_revision != revision),
                     ("name", resource["metadata"]["name"] != record.name),
                     ("namespace", resource["metadata"]["namespace"] != namespace),
                     ("title", resource["spec"]["title"] != record.title),
@@ -440,6 +582,30 @@ fn observe(
                 .into_iter()
                 .filter_map(|(field, differs)| differs.then_some(field))
                 .collect::<Vec<_>>();
+                if let Some(expected) = package.expected_metadata.get(&record.name) {
+                    if resource["apiVersion"] != "catalog.gitstore.dev/v1beta1" {
+                        differences.push("apiVersion");
+                    }
+                    if resource["kind"] != "CategoryTaxonomy" {
+                        differences.push("kind");
+                    }
+                    for field in ["labels", "annotations"] {
+                        if let Some(expected_values) = expected.get(field) {
+                            let actual_values = &resource["metadata"][field];
+                            let matches = expected_values.as_object().is_some_and(|expected| {
+                                expected.is_empty()
+                                    || actual_values.as_object().is_some_and(|actual| {
+                                        expected
+                                            .iter()
+                                            .all(|(key, value)| actual.get(key) == Some(value))
+                                    })
+                            });
+                            if !matches {
+                                differences.push(field);
+                            }
+                        }
+                    }
+                }
                 if !differences.is_empty() {
                     return Err(conflict(&format!(
                         "Seed category {} differs in {}; do not overwrite or adopt it",
@@ -465,6 +631,18 @@ fn observe(
 }
 fn add(index: &mut git2::Index, repo: &Repository, package: &Package, path: &str) -> Result<()> {
     let content = local(fs::read(package.root.path().join(path)))?;
+    if let Some(record) = package.records.iter().find(|record| record.path == path) {
+        check(
+            content.len() as u64 == record.bytes && bundle::hash(&content) == record.sha256,
+            "verified seed resource changed while preparing commit",
+        )?;
+    }
+    if let Some((bytes, digest)) = package.notice_digests.get(path) {
+        check(
+            content.len() as u64 == *bytes && bundle::hash(&content) == *digest,
+            "verified seed notice changed while preparing commit",
+        )?;
+    }
     let id = g(repo.blob(&content))?;
     g(index.add(&IndexEntry {
         ctime: IndexTime::new(0, 0),
@@ -487,6 +665,17 @@ fn plan_commits(
     args: &SeedArgs,
     receipt: &mut Receipt,
     end: Instant,
+) -> Result<()> {
+    plan_commits_named(repo, package, args, receipt, end, "Shopify categories")
+}
+
+fn plan_commits_named(
+    repo: &Repository,
+    package: &Package,
+    args: &SeedArgs,
+    receipt: &mut Receipt,
+    end: Instant,
+    resource_label: &str,
 ) -> Result<()> {
     let mut index = g(git2::Index::new())?;
     let mut parent = receipt
@@ -511,7 +700,7 @@ fn plan_commits(
     for (i, batch) in receipt.batches.iter().enumerate() {
         deadline(end)?;
         if i == 0 {
-            for notice in ["LICENSE", "LICENSE-SHOPIFY"] {
+            for notice in &package.notice_files {
                 add(&mut index, repo, package, notice)?;
             }
         }
@@ -526,7 +715,7 @@ fn plan_commits(
             .map_err(|_| conflict("Missing seed parent object"))?;
         let parents: Vec<_> = parent_commit.iter().collect();
         let message = format!(
-            "feat(seed): import Shopify categories {} {} ({}/{})\n\nGitStore-Seed: {}\n",
+            "feat(seed): import {resource_label} {} {} ({}/{})\n\nGitStore-Seed: {}\n",
             package.version,
             package.selection,
             i + 1,
@@ -605,16 +794,6 @@ fn failure_progress(
     error.message.push_str(&format!(
         "; stopped at {operation}; observed inventory [0..{observed_end}), transport-accepted [0..{accepted_end}), unattempted [{unknown_end}..{total}); inventory indices are zero-based, end-exclusive"
     ));
-}
-
-fn with_target_preflight<T>(format: &str, execute: impl FnOnce() -> Result<T>) -> Result<T> {
-    match format {
-        "gitstore.seed/v1" => execute(),
-        "gitstore.seed/v2" => Err(Error::unsupported(
-            "a deployment-qualified v2 target profile, target capability and permission evidence, authoritative binding of the authenticated GraphQL and Git principals for access review, and conflict checks; RBAC also requires trusted group mapping",
-        )),
-        _ => Err(Error::unsupported("verified seed package format")),
-    }
 }
 
 fn target_identity(target: &Value, namespace: &str, repository: &str) -> Result<()> {
@@ -702,32 +881,27 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &SeedArgs) -> Result<Val
         Some(acquired) => acquired,
         None => crate::seed_source::acquire(args, end)?,
     };
-    let format = match &acquired {
-        crate::seed_source::AcquiredPackage::V1(_) => "gitstore.seed/v1",
-        crate::seed_source::AcquiredPackage::V2 { .. } => "gitstore.seed/v2",
+    let prepared = PreparedTarget {
+        effective,
+        args,
+        namespace,
+        repository,
+        url,
+        branch,
+        client,
+        target,
+        end,
     };
-    with_target_preflight(format, || {
-        let package = match acquired {
-            crate::seed_source::AcquiredPackage::V1(package) => package,
-            crate::seed_source::AcquiredPackage::V2 { .. } => {
-                return Err(Error::unsupported("v2 seed submission"));
-            }
-        };
-        execute_v1(
-            PreparedTarget {
-                effective,
-                args,
-                namespace,
-                repository,
-                url,
-                branch,
-                client,
-                target,
-                end,
-            },
+    match acquired {
+        crate::seed_source::AcquiredPackage::V1(package) => execute_v1(prepared, package),
+        crate::seed_source::AcquiredPackage::V2 {
             package,
-        )
-    })
+            manifest_digest,
+        } => {
+            let (category_package, dataset) = v2_category_package(package, manifest_digest)?;
+            execute_package(prepared, category_package, Some(dataset))
+        }
+    }
 }
 
 struct PreparedTarget<'a> {
@@ -743,6 +917,14 @@ struct PreparedTarget<'a> {
 }
 
 fn execute_v1(prepared: PreparedTarget<'_>, package: Package) -> Result<Value> {
+    execute_package(prepared, package, None)
+}
+
+fn execute_package(
+    prepared: PreparedTarget<'_>,
+    package: Package,
+    v2_dataset: Option<String>,
+) -> Result<Value> {
     let PreparedTarget {
         effective,
         args,
@@ -755,11 +937,15 @@ fn execute_v1(prepared: PreparedTarget<'_>, package: Package) -> Result<Value> {
         end,
     } = prepared;
     let batches = batches(&package, args.batch_size as usize, args.batch_bytes as u64)?;
-    let scope = json!({"endpoint":effective.context.endpoint,"gitURL":url,"namespace":namespace,"repository":repository,"repositoryID":target["id"],"repositoryUID":target["metadata"]["uid"],"ref":branch,
+    let mut scope = json!({"endpoint":effective.context.endpoint,"gitURL":url,"namespace":namespace,"repository":repository,"repositoryID":target["id"],"repositoryUID":target["metadata"]["uid"],"ref":branch,
         "profile":effective.context.contract_profile,"account":effective.context.account,"issuer":effective.context.accounts[&effective.context.account].issuer,
         "gitIdentity":effective.context.git_auth.as_ref().map(|a|json!({"mechanism":a.mechanism,"account":a.account,"issuer":a.issuer})),
         "authorName":args.author_name,"authorEmail":args.author_email,"selection":package.selection,"archiveDigest":package.archive_digest,"manifestDigest":package.manifest_digest,
         "batchSize":args.batch_size,"batchBytes":args.batch_bytes});
+    if let Some(dataset) = &v2_dataset {
+        scope["packageFormat"] = json!("gitstore.seed/v2");
+        scope["dataset"] = json!(dataset);
+    }
     let scratch = bundle::temporary()?;
     let requested = if args.dry_run {
         scratch.path()
@@ -862,8 +1048,20 @@ fn execute_v1(prepared: PreparedTarget<'_>, package: Package) -> Result<Value> {
             "Namespace contains categories not owned by this seed prefix; use an empty namespace",
         ));
     }
-    let summary = json!({"selection":package.selection,"datasetVersion":package.version,"manifestDigest":package.manifest_digest,"archiveDigest":package.archive_digest,"requirements":package.requirements,
+    let mut summary = json!({"selection":package.selection,"datasetVersion":package.version,"manifestDigest":package.manifest_digest,"archiveDigest":package.archive_digest,"requirements":package.requirements,
         "target":scope,"resources":package.records.len(),"batches":batches,"acceptedBatches":accepted,"admission":"unverified","readiness":"unverified","materialization":"unobserved","writeAuthorization":"enforced-on-push"});
+    if let Some(dataset) = &v2_dataset {
+        summary["format"] = json!("gitstore.seed/v2");
+        summary["dataset"] = json!(dataset);
+        summary["targetComparison"] = json!("current branch prefix and namespace checked");
+        summary["targetIdentity"] =
+            json!("GraphQL repository identity checked; Git endpoint binding not established");
+        summary["targetCapability"] =
+            json!("operator-selected alpha.12 profile; deployment not independently verified");
+        summary["identityBinding"] = json!("not-established");
+        summary["permissionReview"] = json!("not-performed");
+        summary["deploymentQualification"] = json!("not-independently-verified");
+    }
     if args.dry_run {
         let mut value = summary;
         value["submission"] = json!("not-submitted");
@@ -871,7 +1069,18 @@ fn execute_v1(prepared: PreparedTarget<'_>, package: Package) -> Result<Value> {
         value["conflicts"] = json!([]);
         return Ok(value);
     }
-    plan_commits(&repo, &package, args, &mut receipt, end)?;
+    if v2_dataset.is_some() {
+        plan_commits_named(
+            &repo,
+            &package,
+            args,
+            &mut receipt,
+            end,
+            "verified category resources",
+        )?;
+    } else {
+        plan_commits(&repo, &package, args, &mut receipt, end)?;
+    }
     receipt.submitted = accepted;
     save(&directory, &receipt)?; // Every planned SHA is durable before the first push.
     let mut accepted_count = accepted;
@@ -1015,10 +1224,12 @@ mod tests {
     }
     fn v2_fixture() -> bundle::V2Package {
         let root = bundle::temporary().unwrap();
-        let first = b"root resource";
-        let second = b"dependent resource";
+        let license = b"MIT License\n";
+        let first = b"---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: CategoryTaxonomy\nmetadata:\n  name: root\n  labels:\n    tier: root\nspec:\n  title: Root\n---\nRoot";
+        let second = b"---\napiVersion: catalog.gitstore.dev/v1beta1\nkind: CategoryTaxonomy\nmetadata:\n  name: child\nspec:\n  title: Child\n  parentRef:\n    name: root\n---\nChild";
         fs::write(root.path().join("resources-root.md"), first).unwrap();
         fs::write(root.path().join("resources-child.md"), second).unwrap();
+        fs::write(root.path().join("LICENSE"), license).unwrap();
         bundle::V2Package {
             root,
             resources: vec![
@@ -1041,11 +1252,16 @@ mod tests {
                     depends_on: vec!["resources-root.md".into()],
                 },
             ],
+            notices: vec![bundle::V2File {
+                path: "LICENSE".into(),
+                bytes: license.len() as u64,
+                sha256: bundle::hash(license),
+            }],
             archive_digest: format!("sha256:{}", "a".repeat(64)),
             dataset: "fixture".into(),
             selection: "example".into(),
             version: "1.0.0".into(),
-            requirements: json!({"groups":["system:group:readers"]}),
+            requirements: json!({"groups":[]}),
         }
     }
     #[test]
@@ -1056,14 +1272,23 @@ mod tests {
         assert_eq!(preview["planOnly"], true);
         assert_eq!(preview["submission"], "not-submitted");
         assert_eq!(preview["targetComparison"], "not-performed");
+        assert_eq!(preview["previewCompleteness"], "partial-local-only");
+        assert_eq!(preview["importSafety"], "not-established");
+        assert_eq!(preview["targetIdentity"], "not-checked");
         assert_eq!(preview["identityBinding"], "not-verified");
+        assert_eq!(preview["authorization"], "not-reviewed");
+        assert_eq!(preview["conflicts"], "not-checked");
+        assert_eq!(preview["deploymentQualification"], "not-checked");
         assert_eq!(preview["permissionReview"], "not-performed");
         assert_eq!(preview["groupMembership"], "not-inferred");
-        assert_eq!(preview["requirements"]["groups"][0], "system:group:readers");
         assert_eq!(preview["resourcePlan"].as_array().unwrap().len(), 2);
         assert_eq!(preview["batches"].as_array().unwrap().len(), 2);
         assert_eq!(preview["batches"][0]["start"], 0);
         assert_eq!(preview["batches"][0]["end"], 1);
+        assert_eq!(
+            preview["batches"][0]["bytes"],
+            package.resources[0].bytes + package.notices[0].bytes
+        );
         assert_eq!(preview["batches"][1]["start"], 1);
         assert_eq!(preview["batches"][1]["end"], 2);
         let table = v2_preview(&package, None, 10, 1024, crate::cli::Format::Table).unwrap();
@@ -1085,6 +1310,128 @@ mod tests {
                 .message
                 .contains("changed during preview")
         );
+
+        let package = v2_fixture();
+        fs::write(package.root.path().join("LICENSE"), "changed").unwrap();
+        assert!(
+            v2_preview(&package, None, 10, 1024, crate::cli::Format::Json)
+                .unwrap_err()
+                .message
+                .contains("notice changed during preview")
+        );
+    }
+
+    #[test]
+    fn v2_category_submission_uses_verified_generic_resources_and_rejects_rbac_requirements() {
+        let package = v2_fixture();
+        let (converted, dataset) = v2_category_package(package, Some("sha256:manifest".into()))
+            .expect("category-only v2 package is supported");
+        assert_eq!(dataset, "fixture");
+        assert_eq!(converted.records.len(), 2);
+        assert_eq!(converted.records[1].parent.as_deref(), Some("root"));
+        assert_eq!(
+            converted.expected_metadata["root"]["labels"]["tier"],
+            "root"
+        );
+        assert_eq!(
+            converted.manifest_digest.as_deref(),
+            Some("sha256:manifest")
+        );
+        assert_eq!(converted.notice_files, vec!["LICENSE"]);
+        assert_eq!(converted.notice_digests["LICENSE"].0, 12);
+
+        let mut package = v2_fixture();
+        package.requirements["groups"] = json!(["system:group:readers"]);
+        assert!(
+            v2_submission_preflight(&package)
+                .unwrap_err()
+                .message
+                .contains("requirements.groups")
+        );
+
+        let mut package = v2_fixture();
+        package.resources[0].kind = "Role".into();
+        assert!(
+            v2_submission_preflight(&package)
+                .unwrap_err()
+                .message
+                .contains("Role and RoleBinding")
+        );
+    }
+
+    #[test]
+    fn v2_category_commit_plan_preserves_raw_paths_and_resume_prefix() {
+        let (package, _) = v2_category_package(v2_fixture(), None).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let repo = Repository::init_bare(temp.path()).unwrap();
+        let mut saved = receipt(&package);
+        plan_commits_named(
+            &repo,
+            &package,
+            &args(),
+            &mut saved,
+            Instant::now() + Duration::from_secs(5),
+            "verified category resources",
+        )
+        .unwrap();
+        let first = repo
+            .find_commit(Oid::from_str(&saved.commits[0]).unwrap())
+            .unwrap();
+        assert!(
+            first
+                .tree()
+                .unwrap()
+                .get_path(Path::new("resources-root.md"))
+                .is_ok()
+        );
+        assert!(first.tree().unwrap().get_path(Path::new("LICENSE")).is_ok());
+        assert_eq!(prefix(&saved, Some(first.id())).unwrap(), 1);
+        let planned = saved.commits.clone();
+        plan_commits_named(
+            &repo,
+            &package,
+            &args(),
+            &mut saved,
+            Instant::now() + Duration::from_secs(5),
+            "verified category resources",
+        )
+        .unwrap();
+        assert_eq!(saved.commits, planned);
+    }
+
+    #[test]
+    fn v2_commit_planning_rechecks_license_notice_digest() {
+        let (package, _) = v2_category_package(v2_fixture(), None).unwrap();
+        fs::write(package.root.path().join("LICENSE"), "changed").unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let repo = Repository::init_bare(temp.path()).unwrap();
+        let mut saved = receipt(&package);
+        assert!(
+            plan_commits_named(
+                &repo,
+                &package,
+                &args(),
+                &mut saved,
+                Instant::now() + Duration::from_secs(5),
+                "verified category resources",
+            )
+            .unwrap_err()
+            .message
+            .contains("notice changed")
+        );
+        assert!(saved.commits.is_empty());
+    }
+
+    #[test]
+    fn observation_selects_revision_field_by_package_contract() {
+        let package = bundle::tests::fixture();
+        let (query, _) = observation_request("shop", &package.records[..1], false);
+        assert!(query.contains("metadata{name namespace uid revision}"));
+        assert!(!query.contains("lastAppliedRevision"));
+        let (query, _) = observation_request("shop", &package.records[..1], true);
+        assert!(query.contains("apiVersion kind metadata"));
+        assert!(query.contains("labels annotations"));
+        assert!(query.contains("status{lastAppliedRevision}"));
     }
     #[test]
     fn deterministic_plan_parent_batches_and_lost_reply_prefix() {
@@ -1254,31 +1601,21 @@ mod tests {
         assert!(pending.message.contains("unattempted [4..5)"));
     }
     #[test]
-    fn v2_preflight_rejects_before_any_submission() {
+    fn unsupported_v2_resources_reject_before_any_submission() {
         use std::cell::Cell;
         let writes = Cell::new(0);
         let submit = || {
             writes.set(writes.get() + 1);
-            Ok(())
+            Ok::<(), Error>(())
         };
-        let error = with_target_preflight("gitstore.seed/v2", submit).unwrap_err();
+        let mut package = v2_fixture();
+        package.resources[0].kind = "RoleBinding".into();
+        let error = v2_submission_preflight(&package).unwrap_err();
         assert_eq!(error.code, "UNSUPPORTED");
-        assert!(
-            error
-                .message
-                .contains("authenticated GraphQL and Git principals")
-        );
-        assert!(
-            error
-                .message
-                .contains("target capability and permission evidence")
-        );
-        assert!(error.message.contains("conflict checks"));
-        assert!(error.message.contains("trusted group mapping"));
+        assert!(error.message.contains("Role and RoleBinding"));
         assert_eq!(writes.get(), 0);
-        assert!(with_target_preflight("gitstore.seed/v3", submit).is_err());
-        assert_eq!(writes.get(), 0);
-        with_target_preflight("gitstore.seed/v1", submit).unwrap();
+        v2_submission_preflight(&v2_fixture()).unwrap();
+        submit().unwrap();
         assert_eq!(writes.get(), 1);
     }
     #[test]
@@ -1445,6 +1782,62 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.exit, 6);
         assert!(error.message.contains("datastore state lost"));
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn observation_waits_for_v2_public_last_applied_revision() {
+        let (package, _) = v2_category_package(v2_fixture(), None).unwrap();
+        let record = &package.records[0];
+        let (_, body) =
+            bundle::document(&fs::read_to_string(package.root.path().join(&record.path)).unwrap())
+                .map(|(frontmatter, body)| (frontmatter, body.to_owned()))
+                .unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/graphql", server.server_addr());
+        let name = record.name.clone();
+        let title = record.title.clone();
+        let handle = std::thread::spawn(move || {
+            for attempt in 0..2 {
+                let request = server.recv().unwrap();
+                let status = if attempt == 0 {
+                    Value::Null
+                } else {
+                    json!({"lastAppliedRevision":"main@sha1:commit"})
+                };
+                request
+                    .respond(tiny_http::Response::from_string(
+                        json!({"data":{"r0":{
+                            "apiVersion":"catalog.gitstore.dev/v1beta1",
+                            "kind":"CategoryTaxonomy",
+                            "metadata":{"name":name,"namespace":"shop","uid":"uid-1","labels":{"tier":"root"}},
+                            "status":status,
+                            "spec":{"title":title,"parentRef":null},
+                            "body":body
+                        }}})
+                        .to_string(),
+                    ))
+                    .unwrap();
+            }
+        });
+        let client = graphql::Client::anonymous(&endpoint, Duration::from_secs(5)).unwrap();
+        let batch = Batch {
+            start: 0,
+            end: 1,
+            bytes: record.bytes,
+        };
+        let mut uids = BTreeMap::new();
+        observe(
+            &client,
+            "shop",
+            &package,
+            &batch,
+            "main@sha1:commit",
+            &mut uids,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(uids.get(&record.name).map(String::as_str), Some("uid-1"));
         handle.join().unwrap();
     }
 }

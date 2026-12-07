@@ -66,6 +66,9 @@ pub struct Record {
 pub struct Package {
     pub root: tempfile::TempDir,
     pub records: Vec<Record>,
+    pub expected_metadata: BTreeMap<String, Value>,
+    pub notice_files: Vec<String>,
+    pub notice_digests: BTreeMap<String, (u64, String)>,
     pub archive_digest: String,
     pub manifest_digest: Option<String>,
     pub selection: String,
@@ -471,6 +474,9 @@ pub fn verify(archive: &Path, expected: &str, selection: &str, end: Instant) -> 
     Ok(Package {
         root,
         records,
+        expected_metadata: BTreeMap::new(),
+        notice_files: vec!["LICENSE".into(), "LICENSE-SHOPIFY".into()],
+        notice_digests: BTreeMap::new(),
         archive_digest: format!("sha256:{expected}"),
         manifest_digest: None,
         selection: selection.into(),
@@ -498,11 +504,19 @@ pub struct V2Resource {
     pub depends_on: Vec<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct V2File {
+    pub path: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
 /// A content-verified v2 archive. This is intentionally separate from `Package`:
 /// the v1 seed writer cannot safely submit v2 resources or RBAC grants.
 pub struct V2Package {
     pub root: tempfile::TempDir,
     pub resources: Vec<V2Resource>,
+    pub notices: Vec<V2File>,
     pub archive_digest: String,
     pub dataset: String,
     pub selection: String,
@@ -1044,9 +1058,26 @@ pub fn verify_v2(archive: &Path, expected: &str, end: Instant) -> Result<V2Packa
             && found_groups.into_iter().collect::<Vec<_>>() == groups,
         "requirements do not match resource profiles",
     )?;
+    let notices = licenses
+        .iter()
+        .map(|path| {
+            let file = &actual[path];
+            Ok(V2File {
+                path: path.clone(),
+                bytes: file["bytes"]
+                    .as_u64()
+                    .ok_or_else(|| invalid("invalid license size"))?,
+                sha256: file["sha256"]
+                    .as_str()
+                    .ok_or_else(|| invalid("invalid license checksum"))?
+                    .to_owned(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     Ok(V2Package {
         root,
         resources,
+        notices,
         archive_digest: format!("sha256:{expected}"),
         dataset: dataset_name,
         selection,
@@ -1410,6 +1441,9 @@ pub(crate) mod tests {
         Package {
             root,
             records,
+            expected_metadata: BTreeMap::new(),
+            notice_files: vec!["LICENSE".into(), "LICENSE-SHOPIFY".into()],
+            notice_digests: BTreeMap::new(),
             archive_digest: format!("sha256:{}", "a".repeat(64)),
             manifest_digest: Some(format!("sha256:{}", "b".repeat(64))),
             selection: "starter".into(),
@@ -1820,7 +1854,13 @@ pub(crate) mod tests {
         let preview = crate::seed::dispatch(&cli, &effective, args).unwrap();
         assert_eq!(preview["resources"], 4);
         assert_eq!(preview["submission"], "not-submitted");
+        assert_eq!(preview["previewCompleteness"], "partial-local-only");
+        assert_eq!(preview["importSafety"], "not-established");
         assert_eq!(preview["targetComparison"], "not-performed");
+        assert_eq!(preview["targetIdentity"], "not-checked");
+        assert_eq!(preview["authorization"], "not-reviewed");
+        assert_eq!(preview["conflicts"], "not-checked");
+        assert_eq!(preview["deploymentQualification"], "not-checked");
         assert_eq!(preview["groupMembership"], "not-inferred");
         assert_eq!(preview["batches"][0]["end"], 1);
         assert_eq!(preview["batches"][1]["start"], 1);

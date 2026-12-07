@@ -16,15 +16,25 @@ Archive and manifest digests are distinct trust anchors. Digest checks establish
 integrity against those anchors, not publisher identity or signature validity.
 They do not prove compatibility with a deployed GitStore target.
 
-The v2 reader supports the published CategoryTaxonomy, Role and RoleBinding
-profiles within the bundle contract's limits. Category starter remains the
-only default. Selecting an RBAC package is an explicit access-grant opt-in; its
-required target support, effective principal, permission review, conflicts and
-trusted identity-provider group mapping must all be established before writes.
-The current public contract does not establish an authenticated current actor or
-authoritative group mapping for this operation, so v2 RBAC remains fail-closed
-unless that evidence becomes available. A source schema or a bundle declaration
-does not prove support in a deployed target.
+The v2 reader validates CategoryTaxonomy, Role and RoleBinding profiles within
+the bundle contract's limits. Category-only packages with no declared
+`requirements.groups` can be submitted and resumed using the seed-owned Git
+workspace and protected receipt. They require the explicitly selected alpha.12
+contract profile, exact GraphQL repository identity, branch-prefix and namespace
+checks, and server authorization of each Git push. The alpha.12 profile is
+operator-selected, not discovered from the deployment. GraphQL identity and
+the independently configured Git endpoint are not cryptographically bound.
+Each batch is observed through public category reads before dependent batches
+proceed. This is not deployment qualification; admission and readiness remain
+unverified.
+
+Role and RoleBinding resources, or any package with nonempty
+`requirements.groups`, remain fail-closed before writes. The public contract
+does not establish authenticated caller membership or bind separate Git and
+GraphQL credentials. `accessReview` is reviewer-authorized and supplied groups
+are hypothetical; it cannot establish that the Git push principal belongs to a
+bundle-required group. A source schema or bundle declaration does not prove
+deployed target support.
 
 The bundle's `requirements.groups` are generic subject identifiers, not a
 membership claim or a dataset-specific allowlist. Do not normalize their case,
@@ -35,9 +45,8 @@ bundle validation accepts `requirements.groups` and `RoleBinding` Group subjects
 accept any UTF-8 identifier up to 256 bytes without control characters whose
 Unicode-trimmed value is nonempty; this is only a blank check, and the CLI
 preserves the identifier verbatim. It does not apply the provider-specific
-directory validation rules below. At pinned GitStore source revision
-GitStore source revision
-[`9d77579425d130d75eb3d3136e19ec412144ca2b`](https://github.com/gitstore-dev/GitStore/tree/9d77579425d130d75eb3d3136e19ec412144ca2b),
+directory validation rules below. At merged GitStore revision
+[`682c9e0801ad0b8fa448399244be78e266923936`](https://github.com/gitstore-dev/GitStore/tree/682c9e0801ad0b8fa448399244be78e266923936),
 the exact, case-sensitive synthesized subjects are `system:authenticated`,
 `system:unauthenticated`, `system:staff`, `system:customers`, and
 `system:serviceaccounts`. Directory-provided Kratos groups use
@@ -61,33 +70,31 @@ have their own trust boundary. Kratos provider/issuer mappings and
 authorization matching are exact and case-sensitive. Effective principal
 validation has separate limits (at most 256 groups; each full name must be
 valid UTF-8, nonempty, control-free, and at most 256 bytes); profile generation
-alone does not establish that a set passes those limits. Pinned binding
+alone does not establish that a set passes those limits. Merged-source binding
 validation accepts other bounded valid group names too; this list is not an
-allowlist.
+allowlist. See GitStore's merged
+[standard group contract v1](https://github.com/gitstore-dev/GitStore/blob/682c9e0801ad0b8fa448399244be78e266923936/docs/authorization-groups-v1.md)
+for the source of record.
 
-In the pinned source, AccessReview with omitted groups resolves trusted target
+In the merged source, AccessReview with omitted groups resolves trusted target
 profile groups for ordinary and ServiceAccount targets, but special `anon`
 and `system:api` subjects bypass that lookup. This is not a general principal
 discovery mechanism or deployment-readiness proof. `rbac-local` also has a
 pre-existing trusted `system:masters` bypass, which is not one of the
 synthesized identities and is separate from binding group names. These are
-pinned-source semantics, not proof that a deployed target implements them, and
-they are not universal CLI validation rules. The v2 target write gate remains
-unsupported until target profile, capability and permission evidence,
-authenticated GraphQL/Git principal binding, conflict checks, and trusted
-group mapping are established.
+merged-source semantics, not proof that a deployed target implements them, and
+they are not universal CLI validation rules.
 
 V2 acquisition and bundle validation do not imply target execution support.
-V2 target submission is currently blocked by a fail-closed preflight; it returns
-`UNSUPPORTED` (exit 6) before target writes and emits no success result. V2
-`--dry-run` verifies/acquires the bundle and returns a local resource/batch plan.
-It does not query GraphQL or Git, create a receipt, compare target conflicts,
-verify target capability, bind GraphQL and Git identities, or perform a
-permission review. Its output explicitly marks those checks unverified or not
-performed; it does not claim declared groups are caller membership. An
-unqualified invocation still defaults to the v2 starter and does not fall back
-to v1. JSON/YAML include full resource and batch details up to 16 MiB; table
-output gives a bounded summary.
+V2 `--dry-run` is an intentionally partial, local-only plan. It does not query
+GraphQL or Git, create a receipt, compare target conflicts, check target
+identity, authorization, capability, deployment qualification or bind Git and
+GraphQL identities. Its output explicitly reports
+`previewCompleteness: partial-local-only` and `importSafety: not-established`;
+it must not be interpreted as a safe-to-import result. It does not claim
+declared groups are caller membership. An unqualified invocation still
+defaults to the v2 starter and does not fall back to v1. JSON/YAML include full
+resource and batch details up to 16 MiB; table output gives a bounded summary.
 
 The v1 category reader and reviewed v0.1.0 trust pins remain available only
 when explicitly selecting a v1 package/archive. Use `--package
@@ -126,12 +133,13 @@ deadline, at most one in flight, 32 HTTP exchanges, at most three redirects per
 request, 1 MiB per metadata response and 128 MiB per archive. Interrupted downloads leave no completed cache
 entry; retry uses a fresh temporary file. No executable package content runs.
 
-V1 target-read preview/submission inputs are a selected context, namespace,
+V1 and v2 category submission inputs are a selected context, namespace,
 repository and branch plus explicit `--author-name` and `--author-email`.
 V2 local planning needs only a selected CLI context and bundle source; it does not
 use target selectors, author identity, or target credentials.
-`--state-dir` is for v1 execution; `--dry-run` supports v1 target-read preview
-or v2 local planning; `--resume` remains v1-only,
+`--state-dir` is for v1 and category-only v2 execution; `--dry-run` supports v1
+target-read preview or a partial v2 local plan; `--resume` supports v1 and
+category-only v2 receipts, but not RBAC v2,
 `--batch-size` (default 100, max 500), and `--batch-bytes` (default
 4 MiB, max 8 MiB). Each accepted push contains at most one bounded batch.
 Namespace-free source bytes and parent-first inventory order are preserved.
@@ -171,6 +179,10 @@ For v1, dry-run acquires/verifies content, reads the target and reports exact
 digest, counts, identity, conflicts and batch boundaries, with no remote writes
 or receipt/worktree changes. V2 dry-run reports only verified package inventory,
 per-resource digests/dependencies and bounded batch boundaries; target comparison
-is explicitly not performed. It creates no receipt or state directory and makes
-no GitStore requests. Downloads and extraction use owned, bounded staging; no
-scripts, hooks, media, LFS or executable package content are permitted.
+is explicitly not performed. It is partial, does not establish import safety,
+and creates no receipt or state directory or GitStore requests. Actual v2
+category-only submission performs the v1-style target reads, exact conflict
+checks and durable receipt workflow; it does not submit RBAC resources or
+packages with group requirements. Downloads and extraction use owned, bounded
+staging; no scripts, hooks, media, LFS or executable package content are
+permitted.

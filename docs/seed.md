@@ -7,7 +7,7 @@ available when a v1 package or archive is explicitly selected. Neither format
 requires a daemon or external Git/ORAS/Python executable. Data and executable
 helpers are never embedded in the CLI or core services.
 
-For the v1 target-read preview and submission, use a provisioned, empty
+For v1 and category-only v2 target reads/submission, use a provisioned, empty
 repository and a namespace containing no categories. Configure the independent
 public GraphQL and Git endpoints and credentials as in
 [configuration](configuration.md). The target must implement the explicitly
@@ -24,8 +24,9 @@ gs --context demo --namespace demo --repository catalog --ref main seed \
   --dry-run -o json
 ```
 
-For a local v2 plan, no target selectors, author identity, GitStore credentials,
-or target capability assertion are used:
+For a partial local-only v2 plan, no target selectors, author identity,
+GitStore credentials, target identity, authorization, conflicts, or deployment
+qualification are checked:
 
 ```sh
 gs --context demo seed --dry-run -o json
@@ -45,24 +46,32 @@ never sent to the registry or redirects.
 The v2 envelope declares its selection and resource inventory. The reader
 validates the envelope, bytes, checksums, paths, dependencies and supported
 resource profiles before target writes; bundle content is data-only and is
-never executed. Use `--package` to select another v2 release bundle, such as the
-category full package. The v2 RBAC demo is never selected by default: specifying
-its package is an explicit access-grant opt-in, but it currently fails closed
-unless effective principal, target support, permission, conflict and trusted
-group-mapping evidence can be established. The public GraphQL contract presently
-does not identify the authenticated current actor or prove authoritative group
-mapping, and source-level schema evidence does not establish support in a live
-deployment.
+never executed. Category-only packages with no `requirements.groups` can use
+the v1 seed-owned Git workspace, target reads, exact conflict checks, durable
+receipts, and resume reconciliation. This uses the selected alpha.12 contract
+profile and records that deployment qualification and terminal admission/
+readiness are still unverified. Use `--package` to select another v2 release,
+such as the category full package.
 
-V2 acquisition, bundle validation, and local plan-only dry-run are implemented.
-A v2 `--dry-run` reports the verified resource inventory, digests, dependencies,
-and bounded batch plan without querying GitStore or creating a receipt. It marks
-target comparison, capability, identity binding, and permission review as
-unverified or not performed; it does not report conflicts as clear or claim
-groups as caller membership. V2 target submission remains fail-closed and returns
-`UNSUPPORTED` (exit 6) before any target write. Do not treat artifact validation
-or a local plan as deployed-target qualification. JSON/YAML include full
-resource and batch details up to 16 MiB; table output gives a bounded summary.
+The v2 RBAC demo is never selected by default. Role/RoleBinding resources and
+any package with nonempty `requirements.groups` remain fail-closed before
+writes. Merged GitStore PR #657 documents standard group identities, but
+`Actor.groups` is profile data, AccessReview-supplied groups are hypothetical,
+and no endpoint binds the Git push credential to an authenticated GraphQL
+principal. No group membership or permission grant is inferred.
+
+V2 acquisition, bundle validation, category-only submission/resume, and a
+local plan-only dry-run are implemented. The v2 `--dry-run` reports verified
+resource inventory, digests, dependencies, and bounded batches without querying
+GitStore or creating a receipt. It explicitly reports
+`previewCompleteness: partial-local-only` and `importSafety: not-established`;
+target identity, authorization, conflicts, deployment, capability, identity
+binding and permission review are not checked. It does not report conflicts as
+clear, imply a safe import, or claim groups as caller membership. RBAC v2
+submission/resume still returns `UNSUPPORTED` before target writes. Do not
+treat artifact validation or a local plan as target qualification. JSON/YAML
+include full resource and batch details up to 16 MiB; table output gives a
+bounded summary.
 
 The existing v1 reader and reviewed v0.1.0 pins remain usable explicitly. Select
 `ghcr.io/gitstore-dev/data:0.1.0-starter` with `--package`, or use
@@ -88,8 +97,8 @@ or an explicit `registry/repository@sha256:<approved-digest>` reference. The
 reader validates the v1 or v2 envelope and its declared selection rather than
 assuming a format from the dataset name. The tag is resolved once and compared
 with its trust anchor. Resume fetches the immutable digest, so moving a tag
-cannot change an interrupted import. The example above uses v1 because it
-demonstrates target-read conflict checks; the v2 dry-run is a local plan only.
+cannot change an interrupted import. The v2 dry-run is a local plan only; actual
+category submission/resume performs target reads and conflict checks.
 
 Registry access is anonymous unless `--registry-credentials /absolute/credentials.json`
 is explicitly supplied. This is an opt-in protected-file input, not a credential
@@ -124,26 +133,30 @@ is absent/null; use the verified OCI cache to resume an OCI-based receipt
 offline. The reviewed v0.1.0 archive/manifest pairing remains available for
 explicit v1 compatibility. No external ORAS/Git/Python is required.
 
-**Working legacy v1 example:** `gs seed` still defaults to v2, whose target
-preflight is unsupported. To use the currently executable seed path, select
-the reviewed v1 starter package explicitly. Execute with an absolute state
-directory under an existing owned parent:
+**Working v2 category submission:** the default v2 starter is executable when
+the selected target satisfies the alpha.12 contract and the package has no
+group/RBAC requirements. Use an absolute state directory under an existing
+owned parent:
 
 ```sh
 gs --context demo --namespace demo --repository catalog --ref main seed \
-  --package ghcr.io/gitstore-dev/data:0.1.0-starter \
   --author-name 'Demo Operator' --author-email 'operator@example.com' \
-  --state-dir "$HOME/demo-seed" -o json
+  --state-dir "$HOME/demo-seed-v2" -o json
 ```
+
+For an explicit legacy v1 import, select
+`--package ghcr.io/gitstore-dev/data:0.1.0-starter`.
 
 The private directory (0700), receipt (0600) and exclusive local lock retain
 planned Git commits, target/account/artifact/author binding and observed resource
 UIDs, without credentials. Each separate fast-forward push adds at most 100
 resources and 4 MiB by default. `--batch-size` accepts 1–500; `--batch-bytes`
-accepts 1–8 MiB. Parents are observed in earlier pushes before their children are submitted.
-MIT notices count toward the first batch. Git identity must be
-explicit; ambient Git/CI identity is never adopted. Ordinary repository sync keeps
-its no-commit/no-rewrite contract; only the seed-owned workspace creates commits.
+accepts 1–8 MiB. Parents are observed in earlier pushes before their children
+are submitted. V1 and v2 include verified license notices in the first batch;
+v2 also rechecks each notice digest before committing. Git identity must be
+explicit; ambient Git/CI identity is never adopted. Ordinary repository sync
+keeps its no-commit/no-rewrite contract; only the seed-owned workspace creates
+commits.
 
 After interruption, repeat **the same arguments** with `--resume`. Increasing
 `--timeout` or supplying the same archive bytes at another local path is allowed.
@@ -157,7 +170,8 @@ The v2 category full artifact can be selected with
 `--selection full` (default registry reference) or an explicit
 `--package ghcr.io/gitstore-dev/category:0.2.0-full`. It contains 64,292
 categories and 26 roots. Dry-run produces a local resource/batch plan; target
-submission remains unsupported.
+submission uses the generic category-only path when the bundle has no group
+requirements. This is not full-taxonomy ingestion performance qualification.
 For explicit v1 compatibility, select
 `--package ghcr.io/gitstore-dev/data:0.1.0-full --selection full`. The v1 full
 import is bounded functionality, not full-taxonomy ingestion performance
@@ -172,13 +186,15 @@ it and select a fresh empty directory. A completed receipt remains resumable.
 
 ## Interpret results
 
-V1 imports and v2 plan-only dry-runs use the normal `SeedResult` envelope;
-progress goes to stderr. V2 target submission fails with `UNSUPPORTED` (exit 6)
-and emits no result. A v2 dry-run reports `submission: not-submitted` and
-`targetComparison: not-performed`. For v1, `submission: accepted` means
-Git accepted the planned ref updates.
+V1 imports and v2 imports/previews use the normal `SeedResult` envelope;
+progress goes to stderr. V2 RBAC submission fails with `UNSUPPORTED` (exit 6)
+before writes. A v2 local dry-run reports `submission: not-submitted`,
+`previewCompleteness: partial-local-only`, `importSafety: not-established`,
+and `targetComparison: not-performed`. For submitted category-only v2 packages,
+`submission: accepted` means Git accepted the planned ref updates.
 `materialization: observed` means public categories match their expected source
-revision, desired content and retained UID; this observation gates dependent
+revision, desired content and retained UID; v2 also verifies supplied labels
+and annotations. This observation gates dependent
 batches. It is not a terminal admission report. `admission` and `readiness` remain
 `unverified`, including exact reruns with `newPushes: 0`. Reads use at most ten
 resource aliases per request and bounded exponential backoff for throttling or
