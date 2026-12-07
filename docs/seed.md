@@ -60,10 +60,21 @@ the public API has no authoritative, complete Group-subject resolution and
 membership query. `Actor.groups` is profile data, and AccessReview-supplied
 groups are hypothetical. Public RBAC mutations authorize each request as its
 actual GraphQL principal; caller identity binding is not the reason for this
-gate. The selected alpha.12 profile does not qualify RBAC, and the CLI has no
-RBAC mutation/conflict/readback/receipt path. Creating a Role could activate
-existing unresolved RoleBindings, so Role-only imports also need target-aware
-conflict checks. No group or permission grant is inferred.
+gate. The released alpha.12 public GraphQL schema already exposes role and
+role-binding queries/mutations, so target support can be tested by calling the
+public operation rather than requiring a generic capability profile. The CLI
+has no RBAC mutation/conflict/readback/receipt path. Creating a Role could
+activate existing unresolved RoleBindings, and the mutation does not atomically
+reject those references; a client-side check has a race. No group or
+permission grant is inferred.
+
+Supporting an operator-declared existing Group would need an explicit change
+to the approved seed contract. The proposed override would require an exact
+acknowledgement per required Group and report
+`operator-attested-not-server-verified`; the operator would attest that the
+configured provider mapping and membership were reviewed. This would not
+verify them, and would never create or enroll a Group. The current CLI keeps
+the fail-closed behavior until that trust model is approved.
 
 V2 acquisition, bundle validation, category-only submission/resume, and a
 local plan-only dry-run are implemented. The v2 `--dry-run` reports verified

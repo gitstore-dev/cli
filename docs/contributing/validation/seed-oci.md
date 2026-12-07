@@ -64,9 +64,14 @@ Role/RoleBinding packages and any package with nonempty `requirements.groups`
 remain fail-closed before target writes. Merged GitStore group semantics do not
 provide an authoritative Group-subject resolution/membership query. This does
 not block server-authorized mutations because the CLI must not substitute a
-caller-membership check for per-request authorization. The selected alpha.12
-target profile does not qualify RBAC, and the CLI has no RBAC mutation,
-conflict/readback or receipt path. The opt-in
+caller-membership check for per-request authorization. The released alpha.12
+GraphQL schema already exposes `roles`, `roleBindings`, `createRole` and
+`createRoleBinding`; target operations can be probed directly and do not need a
+generic RBAC capability profile. The CLI has no RBAC mutation, conflict/
+readback or receipt path. Role-only writes also remain blocked: creating a
+Role can activate existing unresolved RoleBindings, and the public mutation
+does not atomically reject such references. A client-side list is subject to a
+race. The opt-in
 `seed_images::future_data_v2_group_contract_bundle_is_consumable` test passed
 against the generated v0.2.0 data fixture (archive SHA-256
 `1836d8903b4bbabff432c0050feb1c3db2378e084784871f2ab7c4b2357e2a4f`): the CLI
@@ -89,10 +94,12 @@ The v2 RBAC demo remains an explicit access-grant opt-in, not part of category
 seeding. The actual Group-subject existence, trusted provider mapping and
 membership cannot be authoritatively verified through current public GraphQL.
 Role creation additionally needs conflict checks because it can activate
-existing unresolved RoleBindings. The smallest upstream unblock is a released,
-versioned RBAC target profile plus a public, complete Group-resolution result
-with trusted mapping and membership/revision evidence. No deployed-target RBAC
-support is claimed.
+existing unresolved RoleBindings. The smallest upstream safety changes are an
+authoritative Group-resolution result with trusted mapping and membership/
+revision evidence, and a server-side atomic guard against role activation of
+unresolved bindings (or rejection of bindings before their Role exists). The
+schema is public, but no live target mutation was tested. No RBAC writes or
+deployed-target support are claimed.
 
 ## Dependency decision
 
