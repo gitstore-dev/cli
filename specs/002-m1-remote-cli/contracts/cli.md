@@ -40,6 +40,13 @@ Kinds and operation availability follow the spec scope table: File read has no I
 selector or list; Collection is read/list only. Category's CLI name is `category`,
 its manifest kind is `CategoryTaxonomy`. Create accepts only Product/CategoryTaxonomy.
 Repeated `-f` is the multi-document interface; one Markdown document per input file.
+Product create/read/list/delete and Product authoring export use the current keyed
+schema in an alpha.12 context without a separate Product opt-in profile. M0 and
+alpha.9 Product schemas are unsupported and receive no legacy fallback. Product watch requires the separate
+source-bound Product profile. The keyed-Product profile uses
+the current keyed option input/output shape without conversion and retains alpha.12
+File/ServiceAccount list capabilities. ProductVariant read/list are unsupported under
+the keyed-Product profile because its projection changed independently.
 
 ## Validation order
 
@@ -68,8 +75,9 @@ unsupported in this HTTP-only increment (DEP-017), before network submission.
 Read/list default to tables; JSON inspection contains returned selected resource
 fields and list pageInfo, not invented hydration. Query selections include identity,
 metadata and supported human-summary/body fields; null/omitted data is not fabricated.
-Resource YAML/Markdown and authoring export remain unsupported (DEP-005). Local
-status/validation and Git summaries accept table/JSON/YAML; GraphQL accepts JSON only;
+Hydrated resource YAML remains unsupported (DEP-005). Product authoring Markdown
+export uses the current keyed schema in alpha.12; unsupported or unrepresentable fields
+remain explicit failures. Local status/validation and Git summaries accept table/JSON/YAML; GraphQL accepts JSON only;
 `auth token` accepts raw output only. Create/delete summaries accept table/JSON; their
 resource YAML representation remains gated in this increment.
 

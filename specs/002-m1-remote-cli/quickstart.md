@@ -54,6 +54,10 @@ and delete, HTTP 200 GraphQL errors/partial data, auth denial, missing object, r
 limit, timeout, malformed/oversized response and disconnected mutation response.
 Verify exact operation names (`repositories`, not `repositorys`), selectors, input
 projection, deadline/retry bounds, one-page output and absence of credential leakage.
+For Product behavior, keep the latest lane's `gitstore-alpha12-2026-11-26`
+context and exercise full keyed-option list/read and option-bearing create without
+an extra Product profile. Under alpha.9, explicitly skip only unsupported Product
+cases; preserve all other alpha.9 checks and independent seed v1/v2 bundle cases.
 
 Input cases cover literal `-f` versus typed/file `-F`, complete JSON input, duplicate
 keys, unnamed multi-operation documents, unsupported subscriptions, multiple stdin

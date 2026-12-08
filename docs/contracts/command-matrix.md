@@ -13,8 +13,8 @@ M1–M3 targets; it does not execute them.
 ## Profiles inherited by each row
 
 The 84 baseline records below preserve their original upstream evidence. The
-following explicit alpha.9 overlay takes precedence for implemented client
-behavior. It uses source `68f8471edc947e417c98b6e8299a1367ab6b20da`; controlled
+following explicit alpha.9 overlay takes precedence for implemented non-Product
+client behavior. It uses source `68f8471edc947e417c98b6e8299a1367ab6b20da`; controlled
 tests and shipped-image acceptance are separate in
 [the current evidence record](../contributing/validation/release-qualification.md).
 No row establishes a qualified binary release or closes unrelated dependencies.
@@ -25,9 +25,17 @@ No row establishes a qualified binary release or closes unrelated dependencies.
 | CMD-012–013 | Local `api-resources` and `explain KIND.FIELD`, explicit profile/source and implemented operation/field availability | No server discovery or callable CRD mapping (DEP-001/006) |
 | CMD-014/019 | Namespace/Repository create with exact public inputs | Nonempty body, unknown/status fields and unsafe updates rejected (DEP-005/009) |
 | CMD-042 | `file(by: FileBy!)`: ID or namespace/name; ID namespace-free | Legacy keeps flat selector; no list/upload inferred (DEP-007) |
-| CMD-029/035/043 plus Namespace/Repository watch | Five typed name/label streams, NDJSON, per-kind future-change bootstrap, bound checkpoints/reconnect | Collection unavailable; ID watch requires UID-bearing tombstones (DEP-018); expiry requires explicit restart/resnapshot (DEP-017) |
-| CMD-079/080 | Full schema-exposed core spec/status/body JSON/YAML read and bounded list | No File list or implicit multi-page snapshot; legacy YAML stays unsupported |
-| CMD-082 | `read KIND NAME --authoring -o markdown` for representable writable projections | Refuse lossy/unrepresentable fields; plain Markdown/body presentation CMD-081 remains gated |
+| CMD-029/035/043 plus Namespace/Repository watch | Four typed non-Product name/label streams, NDJSON, per-kind future-change bootstrap, bound checkpoints/reconnect | Product watch requires the source-bound Product profile; Collection unavailable; ID watch requires UID-bearing tombstones (DEP-018); expiry requires explicit restart/resnapshot (DEP-017) |
+| CMD-079/080 | Full schema-exposed core spec/status/body JSON/YAML read and bounded list | Product inspection uses current keyed schema in alpha.12 context; no File list or implicit multi-page snapshot; legacy YAML stays unsupported |
+| CMD-082 | `read KIND NAME --authoring -o markdown` for representable writable Namespace/Repository/Category projections | Product export uses current keyed schema in alpha.12 context; refuse lossy/unrepresentable fields; plain Markdown/body presentation CMD-081 remains gated |
+
+The current Product option contract for CMD-024–028 and Product authoring export
+in CMD-082 is available in an alpha.12 context without a separate Product opt-in
+profile. Product uses exact source-bound schema evidence; M0 and alpha.9 Product
+schemas are unsupported. No compatibility conversion or automatic fallback is
+performed. Product watch and ProductVariant read/list remain separately gated
+under the source-bound Product profile because alpha.12 journal and Variant
+projections differ. See [the recorded schema evidence](../../runtime/profiles/product-keyed-4b3641c2-evidence.json).
 
 See [configuration](../configuration.md) and [watch semantics](../watch.md).
 
@@ -153,8 +161,8 @@ authorization and result guarantees are the named dependency, not permission to 
 | CMD-082 | Authoring Markdown export (syntax gated) | Re-importable frontmatter plus raw body | same selector as underlying read/list | EXPORT | Only fields exposed by supported read/list; no status reconstruction | blocked | M1 | EVD-003, EVD-011, EVD-012, EVD-013, EVD-014, EVD-015, EVD-016 | DEP-005 |
 | CMD-083 | Registry credential setup (syntax gated) | Provide private image credentials | registry/account, separate from API identity | GATED | Image backend challenge/token scope contract | blocked | M2 | EVD-022 | DEP-013 |
 | CMD-084 | gs repository clone <repository> [directory] [--remote <name>] | Clone with gitstore as the default remote; allow override and configure branch tracking | selected installation/namespace/repository and local destination | CLONE | Smart HTTP info/refs and upload-pack; reject nonempty destination; see CLI behavior | supported-contract | M1 | EVD-018, EVD-003 | — |
-| CMD-085 | gs list variant | list product variant | namespace | READ | productVariants(namespace!, Relay pagination); user kind `variant` = upstream ProductVariant | supported-contract (alpha.9 profile or newer) | M1 | [alpha.12](../../runtime/profiles/alpha12-evidence.json) | — |
-| CMD-086 | gs read variant <name> | read product variant | namespace/name or Relay ID | READ | productVariant(by: ProductVariantBy!) | supported-contract (alpha.9 profile or newer) | M1 | [alpha.12](../../runtime/profiles/alpha12-evidence.json) | — |
+| CMD-085 | gs list variant | list product variant | namespace | READ | productVariants(namespace!, Relay pagination); user kind `variant` = upstream ProductVariant | supported-contract (alpha.9/alpha.12 profiles; unsupported in keyed-Product profile) | M1 | [alpha.12](../../runtime/profiles/alpha12-evidence.json) | — |
+| CMD-086 | gs read variant <name> | read product variant | namespace/name or Relay ID | READ | productVariant(by: ProductVariantBy!) | supported-contract (alpha.9/alpha.12 profiles; unsupported in keyed-Product profile) | M1 | [alpha.12](../../runtime/profiles/alpha12-evidence.json) | — |
 | CMD-087 | gs list serviceaccount | list service account | cluster | READ | serviceAccounts(Relay pagination); no spec/status/body; no single-read query | supported-contract (alpha.12 profile) | M1 | [alpha.12](../../runtime/profiles/alpha12-evidence.json) | — |
 | CMD-088 | gs create/update/delete variant, file; any serviceaccount mutation | Mutations for these kinds | namespace/name or Relay ID | WRITE | Not implemented in the CLI | deferred | M3 | [alpha.12](../../runtime/profiles/alpha12-evidence.json) | DEP-007 (file) |
 

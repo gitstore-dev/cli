@@ -289,12 +289,16 @@ def main():
                 with urllib.request.urlopen(probe, timeout=15) as response:
                     if json.load(response).get('errors'):
                         raise RuntimeError('owned prefix proxy preflight failed')
+            contract_profile = (
+                "gitstore-alpha9-2026-11-05" if pinned else
+                "gitstore-alpha12-2026-11-26"
+            )
             protected(state / 'cli.toml', f'''version = 1
 current_context = "integration"
 [contexts.integration]
 endpoint = "{cli_api}"
 allow_loopback_http = true
-contract_profile = "gitstore-alpha9-2026-11-05"
+contract_profile = "{contract_profile}"
 account = "admin"
 namespace = "gs-m1-ci"
 git_endpoint = "{git}"

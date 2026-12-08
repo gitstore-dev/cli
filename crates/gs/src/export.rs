@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 use std::io::Write;
 
 pub fn markdown(resource: &Value) -> Result<String> {
+    markdown_for_profile(resource, Some(crate::config::ALPHA12))
+}
+
+pub fn markdown_for_profile(resource: &Value, profile: Option<&str>) -> Result<String> {
     let kind = resource["kind"]
         .as_str()
         .ok_or_else(|| Error::remote("Missing resource kind"))?;
@@ -50,13 +54,9 @@ pub fn markdown(resource: &Value) -> Result<String> {
             .map_err(|_| Error::remote("Cannot serialize authoring projection"))?,
         body
     );
-    let document =
-        authoring::parse_for_profile(&initial, None, false, Some("gitstore-alpha9-2026-11-05"))
-            .map_err(|_| {
-                Error::unsupported(
-                    "Read resource contains data outside the writable Markdown projection",
-                )
-            })?;
+    let document = authoring::parse_for_profile(&initial, None, false, profile).map_err(|_| {
+        Error::unsupported("Read resource contains data outside the writable Markdown projection")
+    })?;
     let mut writable = document.input;
     writable
         .as_object_mut()
@@ -74,9 +74,9 @@ pub fn markdown(resource: &Value) -> Result<String> {
     Ok(text)
 }
 
-pub fn emit(resource: &Value) -> Result<()> {
+pub fn emit(resource: &Value, profile: Option<&str>) -> Result<()> {
     std::io::stdout()
         .lock()
-        .write_all(markdown(resource)?.as_bytes())
+        .write_all(markdown_for_profile(resource, profile)?.as_bytes())
         .map_err(|_| Error::new(1, "OUTPUT", "Cannot write authoring export"))
 }

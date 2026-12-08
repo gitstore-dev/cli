@@ -225,3 +225,69 @@ categories at that revision, with the parent/child path resolved. The Git
 service fix resolves in-pack reference-delta bases through the quarantine
 index while retaining the blob-size check. The disposable namespace was
 observed absent after cleanup; test volumes were retained.
+
+## Current Product schema behavior — 2026-12-08
+
+The current keyed Product schema is the default for Product create/read/list/
+delete and writable Markdown export in the alpha.12 context; no separate
+Product opt-in is required. Product option keys, inline title/dataType and
+keyed/titled values are preserved on input and full read/list output. The
+source-bound API returned `context canceled` for nested option-value/status
+fields in Product mutation responses, so Product create/delete mutation
+selections return identity only. The latest lane proves option-bearing create
+by subsequent full read/list fidelity.
+
+The `gitstore-product-keyed-4b3641c2` profile is still required for Product
+watches because alpha.12 journal/bookmark semantics differ. Typed non-Product
+watches also remain gated to alpha.9 or this source-bound profile; they are not
+enabled merely by selecting the alpha.12 CRUD context. M0 and alpha.9 server
+schemas do not support the current keyed Product shape. The CLI does not
+convert to legacy Product inputs or fall back to legacy queries. The
+source-bound Product profile separately rejects ProductVariant reads because
+its projection changed independently.
+
+Earlier validation notes that required the keyed profile for Product CRUD or
+said M0/alpha.12 *contexts* reject Product describe a superseded implementation.
+Treat logs named `*-current-profile-final.log` as historical; the current-only
+behavior and its evidence are recorded below.
+
+Local verification on macOS 26.6.1 arm64 used Rust 1.96.0 and Docker Compose
+v2.38.2. The Docker daemon was 29.9.3, Linux arm64; GitHub CI uses Docker
+28.0.4 on Ubuntu x86_64, so these runs establish local behavior but not exact
+daemon/platform equivalence.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Pass |
+| `cargo test --workspace --locked` | Pass: all workspace test targets; no failures |
+| `cargo build --workspace --locked` | Pass |
+| `DOCKER_CONFIG="$PWD/target/docker-config-compose-2.38.2" TMPDIR="$PWD/target/test-tmp" scripts/test-integration.sh` | Pass: 7 Rust image tests (including File watch) and 31 CLI cases, including full current Product option create/read/list. CRUD uses alpha.12; the File-watch observer selects the source-bound watch profile. |
+| `DOCKER_CONFIG="$PWD/target/docker-config-compose-2.38.2" TMPDIR="$PWD/target/test-tmp" scripts/test-integration.sh --alpha9` | Pass: 7 Rust image tests, 31 CLI cases (7 current-schema Product cases intentionally skipped), and 4 alpha.9 cases |
+| `DOCKER_CONFIG="$PWD/target/docker-config-compose-2.38.2" TMPDIR="$PWD/target/test-tmp" GITSTORE_CI_API_IMAGE=gitstore-api:test-opa-startup-8d0ee4ee GITSTORE_CI_API_REVISION=8d0ee4eee3244e296a48c0b688223106e0a00c84 GITSTORE_IMAGE_RBAC_V2_ARCHIVE=/Users/julius.krah/Documents/GitHub/gitstore-data/dist/future-rbac-v2-check/seed.tar.gz scripts/test-integration.sh --seed-v2` | Pass: Product option cases, v2 CategoryTaxonomy interruption/resume, RBAC submission/readback and zero-change resume |
+
+The moving-tag latest images all reported GitStore revision
+`4b3641c237bab2eb1f358e602d8b01eefd121d6c`: API
+`sha256:756b91656a234273fa20c4586c63d67a4b0ed803f50b874a028a136b3942efd0`,
+Git service `sha256:3b03a53f5cfcbdc108d4295eef3b8a337df5b5e88ea76534f073b7ddd6c148fe`,
+and controller `sha256:224266a9f59ca67e5ab864859be4fa5259e191c98c5bcedfbdee48c80b4653c8`.
+The pinned alpha.9 lane used source revision
+`68f8471edc947e417c98b6e8299a1367ab6b20da` and its checked-in image index.
+The OPA API image was built from the independently verified GitStore #661
+revision `8d0ee4eee3244e296a48c0b688223106e0a00c84`
+(`sha256:5c3e6e117f796f4bbcc8272d7f9e0488f1dc471f80cd389ebb7117cd3a05d291`).
+The isolated #661 worktree later advanced to `3d4355e9674d027dcec2baa6c26bbe72a9b4bb70`
+with two contract-test-only changes; the API production source and Dockerfile
+remain the tested `8d0ee4` revision. This run does not claim an image built
+from `3d4355e9`.
+Git service/controller images were the same latest digests above. The v2 RBAC
+archive SHA-256 was
+`1836d8903b4bbabff432c0050feb1c3db2378e084784871f2ab7c4b2357e2a4f`.
+
+Detailed current runner output is retained under
+`target/compose-2.38.2-latest-watch-profile-fix.log`,
+`target/compose-2.38.2-alpha9-watch-profile-fix.log`, and
+`target/compose-2.38.2-opa-seed-v2-clean-8d0ee4.log`. The earlier
+`*-current-profile-final.log` runs are historical and are not the current
+validation result. These successful local runs do not establish
+GitHub-hosted CI or release qualification.

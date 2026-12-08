@@ -31,7 +31,10 @@ class Commands(unittest.TestCase):
         if not raw:
             secret = self.credential.read_text().strip()
             self.assertTrue(secret not in result.stdout + result.stderr, 'Credential leaked in CLI output')
-        self.assertEqual(result.returncode, code, f'{args[0]}: {result.stderr}')
+        self.assertEqual(
+            result.returncode, code,
+            f'{args[0]}: {result.stderr}; stdout={result.stdout[-4000:]}',
+        )
         if raw:
             return result.stdout
         if not result.stdout:
@@ -151,6 +154,8 @@ class InspectionCommands(Commands):
         self.check_list('repository')
 
     def test_list_product(self):
+        if 'contract_profile = "gitstore-alpha9-2026-11-05"' in self.config.read_text():
+            self.skipTest('alpha.9 lane intentionally excludes unsupported current-schema Product operations')
         self.check_list('product')
 
     def test_list_category(self):
@@ -192,7 +197,8 @@ class AuthoringCommands(Commands):
         resource = self.create_fixture()
         self.assertEqual(resource['kind'], self.manifest_kind)
         self.assertEqual(resource['metadata']['name'], self.name)
-        self.assertEqual(resource['body'], 'Café\n\n')
+        if self.kind != 'product':
+            self.assertEqual(resource['body'], 'Café\n\n')
 
     def test_read_by_name_preserves_body(self):
         self.create_fixture()
@@ -222,6 +228,55 @@ class AuthoringCommands(Commands):
 class ProductCommands(AuthoringCommands):
     kind = 'product'
     manifest_kind = 'Product'
+
+    def setUp(self):
+        super().setUp()
+        if 'contract_profile = "gitstore-alpha9-2026-11-05"' in self.config.read_text():
+            self.skipTest('alpha.9 lane intentionally excludes unsupported current-schema Product operations')
+
+    def test_option_schema_round_trip(self):
+        options = [{
+            'key': 'size',
+            'inline': {
+                'title': 'Size',
+                'dataType': 'CHOICE',
+                'values': [
+                    {'key': 'm', 'title': 'Medium'},
+                    {'key': 'xl', 'title': 'Extra large'},
+                ],
+            },
+        }]
+        document = {
+            'apiVersion': 'catalog.gitstore.dev/v1beta1',
+            'kind': self.manifest_kind,
+            'metadata': {'name': self.name, 'namespace': 'gs-m1-ci'},
+            'spec': {'title': 'Product option compatibility fixture', 'options': options},
+        }
+        self.document.write_text(
+            '---\n' + json.dumps(document, ensure_ascii=False) + '\n---\nCafé\n\n',
+            encoding='utf-8',
+        )
+        created = self.create_fixture()
+        self.assertEqual(created['metadata']['name'], self.name)
+
+        resource = self.invoke(['read', self.kind, '--id', self.identity])
+        self.assertEqual(resource['spec']['options'], options)
+        cursor = None
+        found = False
+        for _ in range(10):
+            args = ['list', self.kind, '--first', '100']
+            if cursor:
+                args.extend(['--after', cursor])
+            page = self.invoke(args)
+            for item in page['items']:
+                if item['id'] == self.identity:
+                    found = True
+                    self.assertEqual(item['spec']['options'], options)
+                    break
+            if found or not page['pageInfo']['hasNextPage']:
+                break
+            cursor = page['pageInfo']['endCursor']
+        self.assertTrue(found, 'created Product was absent from the paginated list')
 
 
 class CategoryCommands(AuthoringCommands):

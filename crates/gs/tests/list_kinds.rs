@@ -185,11 +185,23 @@ fn serviceaccount_has_no_single_read_and_no_mutations_here() {
 }
 
 #[test]
-fn alpha12_profile_keeps_alpha9_projections_for_existing_kinds() {
+fn alpha12_profile_uses_current_keyed_product_and_keeps_nonproduct_projections() {
+    let reply = r#"{"data":{"product":{"apiVersion":"catalog.gitstore.dev/v1beta1","kind":"Product","id":"p1","metadata":{"name":"hat","namespace":"shop"},"spec":{"title":"Hat","options":[{"key":"size","inline":{"title":"Size","dataType":"CHOICE","values":[{"key":"m","title":"Medium"}]}}]},"status":{"conditions":[]}}}}"#;
+    let (o, sent) = run_with(ALPHA12, reply, &["read", "product", "hat", "-o", "table"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let query = sent.expect("a request")["query"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        query.contains("options { key inline { title dataType values { key title } } }"),
+        "{query}"
+    );
+
     let (o, sent) = run_with(
         ALPHA12,
-        r#"{"data":{"product":null}}"#,
-        &["read", "product", "hat", "-o", "table"],
+        r#"{"data":{"category":null}}"#,
+        &["read", "category", "hat", "-o", "table"],
     );
     assert_eq!(o.status.code(), Some(4), "{}", stderr(&o));
     let query = sent.expect("a request")["query"]
@@ -197,8 +209,9 @@ fn alpha12_profile_keeps_alpha9_projections_for_existing_kinds() {
         .unwrap()
         .to_owned();
     assert!(
-        query.contains("variantSummary"),
-        "alpha.9 projection expected: {query}"
+        query.contains("parentRef")
+            && query.contains("resolved { depth path childCount productCount }"),
+        "non-Product projection expected: {query}"
     );
 }
 

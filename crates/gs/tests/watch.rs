@@ -16,7 +16,7 @@ fn configured(endpoint: &str) -> Harness {
         "config.toml",
         &std::fs::read_to_string(h.config())
             .unwrap()
-            .replace("m0-2026-10-27", "gitstore-alpha9-2026-11-05"),
+            .replace("m0-2026-10-27", "gitstore-product-keyed-4b3641c2"),
     );
     h
 }

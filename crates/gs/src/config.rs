@@ -74,13 +74,19 @@ pub struct Effective {
 /// 66d9b3c13eacbed1b8487b8c4d6b0173b4cbcad2, schemas identical to alpha.11 for these fields).
 pub const ALPHA9: &str = "gitstore-alpha9-2026-11-05";
 pub const ALPHA12: &str = "gitstore-alpha12-2026-11-26";
+/// Explicit Product-option schema profile bound to GitStore source revision
+/// 4b3641c237bab2eb1f358e602d8b01eefd121d6c. It is not a release alias.
+pub const PRODUCT_KEYED_4B3641C2: &str = "gitstore-product-keyed-4b3641c2";
 /// Alpha.9 behavior: reads, hydrated export, authoring and auth.
 pub fn alpha9_or_later(profile: Option<&str>) -> bool {
-    matches!(profile, Some(ALPHA9 | ALPHA12))
+    matches!(profile, Some(ALPHA9 | ALPHA12 | PRODUCT_KEYED_4B3641C2))
 }
 /// Capabilities that appeared after alpha.9: File and ServiceAccount lists.
 pub fn alpha12_or_later(profile: Option<&str>) -> bool {
-    profile == Some(ALPHA12)
+    matches!(profile, Some(ALPHA12 | PRODUCT_KEYED_4B3641C2))
+}
+pub fn source_bound_product_profile(profile: Option<&str>) -> bool {
+    profile == Some(PRODUCT_KEYED_4B3641C2)
 }
 pub fn path(c: &Cli) -> Result<PathBuf> {
     if let Some(p) = &c.config {
@@ -301,7 +307,7 @@ impl Effective {
     pub fn profile(&self) -> Result<()> {
         if !matches!(
             self.context.contract_profile.as_deref(),
-            Some("m0-2026-10-27" | ALPHA9 | ALPHA12)
+            Some("m0-2026-10-27" | ALPHA9 | ALPHA12 | PRODUCT_KEYED_4B3641C2)
         ) {
             return Err(Error::unsupported(
                 "explicit compatible contract_profile required",
@@ -378,6 +384,17 @@ fn directory_sync_unsupported(error: &std::io::Error) -> bool {
 #[cfg(test)]
 mod persistence_tests {
     use super::*;
+
+    #[test]
+    fn keyed_product_profile_remains_only_for_its_specialized_capabilities() {
+        assert!(alpha9_or_later(Some(PRODUCT_KEYED_4B3641C2)));
+        assert!(alpha12_or_later(Some(PRODUCT_KEYED_4B3641C2)));
+        assert!(source_bound_product_profile(Some(PRODUCT_KEYED_4B3641C2)));
+        assert!(!source_bound_product_profile(Some(ALPHA9)));
+        assert!(!source_bound_product_profile(Some(ALPHA12)));
+        assert!(!alpha9_or_later(None));
+        assert!(!alpha12_or_later(None));
+    }
 
     fn selection_with_sync(result: std::io::Result<()>) -> Result<()> {
         let directory = tempfile::tempdir().unwrap();

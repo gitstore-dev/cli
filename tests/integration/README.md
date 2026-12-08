@@ -1,5 +1,13 @@
 # Published-image integration checks
 
+The moving-tag latest lane and OPA `--seed-v2` lane retain
+`gitstore-alpha12-2026-11-26` for broader context capabilities and exercise Product
+with the current keyed option schema without an extra Product profile. `--alpha9`
+retains the pinned alpha.9 profile and explicitly skips unsupported Product cases.
+Seed v1/v2 compatibility remains independent. The Product schema evidence is
+source-bound, not inferred from a moving image tag. See the
+[configuration profile evidence](../../runtime/profiles/product-keyed-4b3641c2-evidence.json).
+
 `GITSTORE_SEED_ARCHIVES=/absolute/release-assets scripts/test-integration.sh --seed`
 also exercises published v0.1.0 starter dry-run, bounded multi-push execution,
 process interruption, resume and a zero-new-push rerun in a separate disposable
@@ -70,16 +78,19 @@ scripts/test-integration.sh --alpha9
 This selects [exact image index digests](alpha9-images.json), refuses a source
 revision label mismatch before startup and routes CLI GraphQL/typed watches
 through a disposable `/gitstore/admin/graphql` loopback prefix proxy. The current
-CI matrix runs this separately from the moving-tag lane. It reports **41 named
-checks**: seven Rust Git/File tests, 30 existing Python command cases and four
-alpha.9 capability cases with per-kind subcases. The extra Rust File case also
-runs in the moving-tag lane, bringing that lane to 37 named checks.
+CI matrix runs this separately from the moving-tag lane. It reports seven Rust
+Git/File tests, 31 Python command cases (seven Product cases are skipped because
+the pinned alpha.9 API has the unsupported legacy Product schema), and four
+alpha.9-specific cases with per-kind subcases. The moving-tag lane runs all 38
+Rust/Python cases, including option-bearing Product create followed by full read/list
+fidelity. Product create/delete mutation responses return identity only because the
+source-bound API cancels nested option-value/status fields in those payloads.
 
 The File fixture is authored/admitted over public Git with libgit2, then read by
 name and ID without namespace selection and observed on its typed watch.
 Alpha.9 cases cover exact Namespace/Repository create, hydrated reads,
-Product/Category writable export fidelity, five per-kind bootstrap bookmarks,
-four API-authored ADDED streams, explicit static-user login/refresh/consumed-token
+Category writable export fidelity, four per-kind bootstrap bookmarks,
+three API-authored ADDED streams, explicit static-user login/refresh/consumed-token
 replay/logout, and revoked-session reconnect refusal without checkpoint mutation.
 Each auth case owns a separate protected-file session and never revokes the shared
 bootstrap identity. Existing watch sockets remained open at the 200 ms post-logout
@@ -116,8 +127,8 @@ is the documented pre-admission rejection while the namespace system repository 
 unavailable. Other mutation errors fail without retries. Repository storage is checked
 through authenticated public Git before tests start.
 
-The runner reports **36 individually named tests**: six Cargo tests in
-`crates/gs/tests/images.rs` and 30 Python `unittest` cases in
+The runner reports **38 individually named tests**: seven Cargo tests in
+`crates/gs/tests/images.rs` and 31 Python `unittest` cases in
 `scripts/test_image_commands.py`. Both suites run even if one fails, and cases within
 each suite continue after failures. Names and tracebacks identify the failing command
 or Git scenario directly in the CI log. To rerun one case while debugging an already

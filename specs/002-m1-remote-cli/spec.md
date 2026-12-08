@@ -60,10 +60,12 @@ remote work before login discovery and the full authoring workflow land.
 **Why this priority**: These public operations have contract evidence and do not
 require a local runtime or new server endpoints.
 
-**Independent Test**: With a controlled compatible installation and protected
-credential input, inspect each included kind, create a Product and CategoryTaxonomy,
-and request their deletion. Validate request/response behavior against controlled
-fixtures before performing live checks.
+**Independent Test**: With controlled installations explicitly configured for
+their verified contract profiles and protected credential input, inspect each
+included kind, create a current-schema Product and CategoryTaxonomy, and request
+their deletion. Confirm M0/alpha.9 servers reject the current Product GraphQL
+selection without fallback or mutation side effects. Validate
+request/response behavior against controlled fixtures before live checks.
 
 **Acceptance Scenarios**:
 
@@ -74,11 +76,15 @@ fixtures before performing live checks.
    the result is returned, **Then** partial data remains available and the command
    exits nonzero with a safe diagnostic.
 3. **Given** existing Namespace, Repository, Product, CategoryTaxonomy and Collection
-   resources, **When** read or bounded list runs, **Then** the selected objects or
-   page is displayed with documented identity and scope. File supports read only.
-4. **Given** valid Product or CategoryTaxonomy author input, **When** create runs,
-   **Then** it submits only supported author fields, uses server-selected placement,
-   preserves supported body content and distinguishes admission from readiness.
+   resources, **When** read or bounded list runs under a profile supporting that
+   kind, **Then** the selected objects or page is displayed with documented identity
+   and scope. Product read/list uses the current keyed schema in an alpha.12
+   context; M0 and alpha.9 Product schemas are unsupported. File supports read only.
+4. **Given** valid Product or CategoryTaxonomy author input, **When** create runs
+   under its supported profile, **Then** it submits only supported author fields,
+   uses server-selected placement, preserves supported body content and distinguishes
+   admission from readiness. Product create uses the current keyed schema in an
+   alpha.12 context without a separate Product opt-in profile.
 5. **Given** an existing supported deletion target, **When** delete runs by name
    or typed identity, **Then** it resolves an exact identity and reports requested
    termination, without claiming controller cleanup has completed.
@@ -157,12 +163,18 @@ unchanged local history on all rejected cases.
   server authorization.
 - **FR-006**: Support read/list for Namespace, Repository, Product, CategoryTaxonomy
   and Collection, and read for File metadata, using verified public selectors and
-  operation names. Validate mappings against the supported server contract.
+  operation names. Product operations use the current keyed schema in an alpha.12
+  context without a separate Product opt-in profile; M0 and alpha.9 Product schemas
+  are unsupported.
 - **FR-007**: Support Product and CategoryTaxonomy create from Markdown frontmatter
-  and body with strict author-field validation. Product placement stays server-owned;
+  and body with strict author-field validation. Product uses the source-bound
+  current keyed schema in an alpha.12 context; its options preserve key/inline title/dataType/value key/title
+  exactly. Product placement stays server-owned;
   reject placement flags until DEP-003 is resolved.
 - **FR-008**: Support Namespace, Repository, Product and CategoryTaxonomy delete by
-  exact resolved identity; report termination initiation and dependency restrictions.
+  exact resolved identity under their verified profile; Product deletion uses the
+  current keyed schema in an alpha.12 context. Report termination initiation and
+  dependency restrictions.
 - **FR-009**: Bound author input at 100 documents and 16 MiB total UTF-8 input,
   validate before writes, and preserve per-document partial outcomes. Aggregate
   exit is the first nonzero outcome in input order.
@@ -227,7 +239,20 @@ unchanged local history on all rejected cases.
   `gs list serviceaccount`. `variant` is upstream `ProductVariant`; `serviceaccount` is
   cluster-scoped and list-only. A capability newer than the selected profile, a single
   `serviceaccount` read, and mutations or watches for these kinds fail unsupported (exit 6)
-  before any request. Typed watch keeps requiring the alpha.9 profile. DEP-007 stays open.
+  before any request. Typed watch keeps requiring alpha.9 semantics (the alpha.9 or keyed-
+  Product profile). The keyed-Product profile rejects variant read/list due to its changed
+  projection. DEP-007 stays open.
+- **FR-026**: Support Product create/read/list/delete and writable authoring export
+  using the current keyed schema in an alpha.12 context without a separate Product
+  opt-in profile. Preserve option keys, inline
+  title/dataType, per-value keys/titles and existing category reference without
+  conversion on input and full read/list output. Create/delete responses return
+  identity only because the source-bound API cancels nested Product option-value and
+  status fields in those mutation payloads. Do not fall back to another query/write
+  or support M0/alpha.9 Product schemas. Product watch remains on the source-bound
+  profile due to alpha.12 journal semantics; ProductVariant read/list remain
+  available under alpha.12 but are rejected under that profile due to its changed
+  projection. Seed bundle v1/v2 contracts remain unchanged.
 
 ### Scope and dependency decisions
 

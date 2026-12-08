@@ -186,11 +186,9 @@ def main():
     source_config = Path(os.environ["GITSTORE_IMAGE_CONFIG"])
     config = root / "cli.toml"
     contents = source_config.read_text()
-    if "gitstore-alpha9-2026-11-05" not in contents:
-        fail("Expected the integration runner's alpha.9 profile to upgrade explicitly")
-    config.write_text(contents.replace(
-        "gitstore-alpha9-2026-11-05", "gitstore-alpha12-2026-11-26"
-    ))
+    if "gitstore-alpha12-2026-11-26" not in contents:
+        fail("The OPA v2 lane requires the alpha.12 context profile")
+    config.write_text(contents)
     config.chmod(0o600)
     credential = Path(os.environ["GITSTORE_IMAGE_CREDENTIAL"])
     token = credential.read_text().strip()

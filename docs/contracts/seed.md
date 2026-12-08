@@ -18,10 +18,10 @@ They do not prove compatibility with a deployed GitStore target.
 
 The v2 reader validates CategoryTaxonomy, Role and RoleBinding profiles within
 the bundle contract's limits. Category-only packages continue through the
-seed-owned Git workspace and protected receipt. They require the explicitly
-selected alpha.12 contract profile, exact GraphQL repository identity,
+seed-owned Git workspace and protected receipt. They require an explicitly selected alpha.12-capable contract profile
+(`gitstore-alpha12-2026-11-26`), exact GraphQL repository identity,
 branch-prefix and namespace checks, and server authorization of each Git push.
-The alpha.12 profile is operator-selected, not discovered from the deployment.
+The profile is operator-selected, not discovered from the deployment.
 GraphQL identity and the independently configured Git endpoint are not
 cryptographically bound. Each batch is observed through public category reads
 before dependent batches proceed.
@@ -32,9 +32,9 @@ alpha.12 schema has these operations at immutable source revision
 [`66d9b3c13eacbed1b8487c8d4c6b0173b4cbcad2`](https://github.com/gitstore-dev/GitStore/blob/66d9b3c13eacbed1b8487c8d4c6b0173b4cbcad2/shared/schemas/admin/rbac.graphqls).
 The CLI probes the selected deployment through those public reads and lets
 server authorization govern each request; it does not add a generic capability
-profile or claim compatibility with every deployment. RBAC-only imports need a
-selected GraphQL context and namespace, not Git selectors or the category
-alpha.12 profile.
+profile or claim compatibility with every deployment. RBAC-only imports still
+require the seed command's alpha.12-capable profile and a selected GraphQL
+context/namespace, but need no Git selectors.
 
 Every distinct identifier in `requirements.groups` must be acknowledged
 exactly once with repeatable `--attest-group <identifier>` options before any

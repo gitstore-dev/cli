@@ -51,15 +51,8 @@ fn scoped_creation_uses_exact_inputs_and_namespace_boundaries() {
 }
 
 #[test]
-fn hydrated_core_projections_include_observed_state_only_in_alpha9() {
-    for kind in [
-        "namespace",
-        "repository",
-        "product",
-        "category",
-        "collection",
-        "file",
-    ] {
+fn hydrated_non_product_projections_include_observed_state_in_alpha9() {
+    for kind in ["namespace", "repository", "category", "collection", "file"] {
         let selection = Selection {
             kind: kind.into(),
             name: Some("fixture".into()),
@@ -86,6 +79,29 @@ fn hydrated_core_projections_include_observed_state_only_in_alpha9() {
                 .as_str()
                 .unwrap()
                 .contains("status {")
+        );
+    }
+}
+
+#[test]
+fn product_queries_always_use_the_current_keyed_schema() {
+    let selection = Selection {
+        kind: "product".into(),
+        name: Some("tee".into()),
+        id: None,
+    };
+    for profile in [
+        ALPHA9,
+        Some("m0-2026-10-27"),
+        Some(gs::config::ALPHA12),
+        None,
+    ] {
+        let request = selection_for_profile(&selection, Some("shop"), profile).unwrap();
+        assert!(
+            request.envelope["query"]
+                .as_str()
+                .unwrap()
+                .contains("options { key inline { title dataType values { key title } } }")
         );
     }
 }

@@ -32,6 +32,9 @@ impl Harness {
         path
     }
     pub fn configure(&self, endpoint: &str) {
+        self.configure_profile(endpoint, "m0-2026-10-27");
+    }
+    pub fn configure_profile(&self, endpoint: &str, profile: &str) {
         self.write(
             "config.toml",
             &format!(
@@ -40,7 +43,7 @@ current_context = "one"
 [contexts.one]
 endpoint = "{endpoint}"
 allow_loopback_http = true
-contract_profile = "m0-2026-10-27"
+contract_profile = "{profile}"
 account = "alice"
 namespace = "shop"
 [contexts.one.accounts.alice]

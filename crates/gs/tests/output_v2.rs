@@ -8,7 +8,10 @@ fn pty_resource_list(term: &str, no_color: bool, columns: &str) -> String {
     use tiny_http::{Response, Server};
     let h = Harness::new();
     let server = Server::http("127.0.0.1:0").unwrap();
-    h.configure(&format!("http://{}/graphql", server.server_addr()));
+    h.configure_profile(
+        &format!("http://{}/graphql", server.server_addr()),
+        "gitstore-product-keyed-4b3641c2",
+    );
     let worker = std::thread::spawn(move || {
         let request = server
             .recv_timeout(std::time::Duration::from_secs(5))

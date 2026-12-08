@@ -122,12 +122,12 @@ pub enum Command {
         command: ComponentCommand,
     },
     ApiResources {
-        #[arg(long, default_value = "gitstore-alpha9-2026-11-05", value_parser = ["gitstore-alpha9-2026-11-05", "m0-2026-10-27"])]
+        #[arg(long, default_value = "gitstore-alpha12-2026-11-26", value_parser = ["gitstore-alpha9-2026-11-05", "gitstore-alpha12-2026-11-26", "gitstore-product-keyed-4b3641c2", "m0-2026-10-27"])]
         profile: String,
     },
     Explain {
         resource: String,
-        #[arg(long, default_value = "gitstore-alpha9-2026-11-05", value_parser = ["gitstore-alpha9-2026-11-05", "m0-2026-10-27"])]
+        #[arg(long, default_value = "gitstore-alpha12-2026-11-26", value_parser = ["gitstore-alpha9-2026-11-05", "gitstore-alpha12-2026-11-26", "gitstore-product-keyed-4b3641c2", "m0-2026-10-27"])]
         profile: String,
     },
 }

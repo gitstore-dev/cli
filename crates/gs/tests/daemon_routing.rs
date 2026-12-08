@@ -74,5 +74,5 @@ fn remote_wait_gate_and_help_remain_independent() {
     }
     let catalog = run(&["api-resources", "-o", "json"]);
     assert!(catalog.status.success());
-    assert!(String::from_utf8_lossy(&catalog.stdout).contains("gitstore-alpha9-2026-11-05"));
+    assert!(String::from_utf8_lossy(&catalog.stdout).contains("gitstore-alpha12-2026-11-26"));
 }

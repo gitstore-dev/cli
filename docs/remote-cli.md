@@ -17,15 +17,24 @@ gs read product summer-shirt -o json
 gs read repository/docs
 ```
 
-Read/list are available for Namespace, Repository, Product, CategoryTaxonomy
-(`category`) and Collection. With the explicit alpha.9 profile, File metadata can
-be read by namespace/name or ID (`gs read file --id ID`, no namespace required),
-and ProductVariant is available as `variant` (`gs list variant`,
+Read/list are available for Namespace, Repository, CategoryTaxonomy
+(`category`) and Collection. In an alpha.12 context, Product operations use the
+current source-bound keyed option schema; no extra profile is required. M0 and
+alpha.9 Product schemas fail explicitly.
+With the explicit alpha.9 profile, File metadata can be read by namespace/name or
+ID (`gs read file --id ID`, no namespace required), and ProductVariant is available as `variant` (`gs list variant`,
 `gs read variant NAME`). With the explicit alpha.12 profile
 (`gitstore-alpha12-2026-11-26`), `gs list file` and `gs list serviceaccount` also
 work. A service account is cluster-scoped and list-only: the server has no
 single-service-account read, so `gs read serviceaccount` is unsupported. Create,
 update and delete for `variant`, `file` and `serviceaccount` are not implemented.
+The source-bound Product evidence uses the current keyed option schema while the
+alpha.12 context retains File/ServiceAccount list and other non-Product capabilities.
+Product watch and ProductVariant read/list remain deliberately gated under the
+separate source-bound Product profile because that revision changes journal and
+Variant projections; alpha.9 and alpha.12 keep their existing behavior.
+Product create/delete responses contain identity only; full option values are
+available from Product read/list.
 
 Select a resource as `gs read repository docs` or `gs read repository/docs`, like
 `kubectl get kind/name`. The slash form is kind and name, never `namespace/name`:

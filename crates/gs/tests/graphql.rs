@@ -88,7 +88,12 @@ fn grammar_rejects_duplicate_and_subscription_without_request() {
 fn response_envelope(reply: &'static str, resource: bool) -> std::process::Output {
     let h = Harness::new();
     let server = Server::http("127.0.0.1:0").unwrap();
-    h.configure(&format!("http://{}/graphql", server.server_addr()));
+    let endpoint = format!("http://{}/graphql", server.server_addr());
+    if resource {
+        h.configure_profile(&endpoint, "gitstore-product-keyed-4b3641c2");
+    } else {
+        h.configure(&endpoint);
+    }
     let token = h.write("token", "synthetic-only");
     let worker = std::thread::spawn(move || {
         let request = server

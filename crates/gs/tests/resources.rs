@@ -13,7 +13,13 @@ fn exact_selectors_and_plural_fields() {
         (Kind::Collection, "collections"),
     ] {
         let r = list_request(k, Some("shop"), 100, None).unwrap();
-        assert!(r.envelope["query"].as_str().unwrap().contains(plural));
+        let query = r.envelope["query"].as_str().unwrap();
+        assert!(query.contains(plural));
+        if k == Kind::Product {
+            assert!(
+                query.contains("options { key inline { title dataType values { key title } } }")
+            );
+        }
     }
     let s = Selection {
         kind: "repository".into(),

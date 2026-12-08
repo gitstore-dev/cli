@@ -315,7 +315,7 @@ fn dispatch(cli: &Cli) -> Result<()> {
             )
             .map_err(|error| explain_selection_not_found(error, s, &e, false))?;
             if args.authoring {
-                return export::emit(&value);
+                return export::emit(&value, e.context.contract_profile.as_deref());
             }
             value
         }
@@ -370,8 +370,14 @@ fn dispatch(cli: &Cli) -> Result<()> {
                 credentials::token(cli, &e)?,
                 cli.timeout(),
             )?;
-            resources::delete(&client, s, e.context.namespace.as_deref(), cli.format())
-                .map_err(|error| explain_selection_not_found(error, s, &e, false))?
+            resources::delete(
+                &client,
+                s,
+                e.context.namespace.as_deref(),
+                cli.format(),
+                e.context.contract_profile.as_deref(),
+            )
+            .map_err(|error| explain_selection_not_found(error, s, &e, false))?
         }
         Command::Create(a) => {
             e.profile()?;
@@ -386,7 +392,8 @@ fn dispatch(cli: &Cli) -> Result<()> {
                 credentials::token(cli, &e)?,
                 cli.timeout(),
             )?;
-            let (v, error) = authoring::submit(&client, &docs)?;
+            let (v, error) =
+                authoring::submit(&client, &docs, e.context.contract_profile.as_deref())?;
             output::emit_kind(&v, cli.format(), "MutationResult")?;
             return error.map_or(Ok(()), Err);
         }

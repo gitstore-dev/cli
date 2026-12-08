@@ -172,13 +172,37 @@ fn file_admitted_over_public_git_hydrates_by_name_and_id_and_emits_typed_event()
     let repo = fixture.clone_to("file-authoring", &[]);
     let name = &fixture.name;
     let checkpoint = fixture.temp.path().join("file-watch.json");
+    let alpha12 = format!("contract_profile = \"{}\"", gs::config::ALPHA12);
+    let source_config = std::fs::read_to_string(&fixture.config).unwrap();
+    // Keep alpha.12 for CRUD, but select the verified watch profile for this observer.
+    let watch_config = if source_config.contains(&alpha12) {
+        assert_eq!(source_config.matches(&alpha12).count(), 1);
+        let path = fixture.temp.path().join("watch-config.toml");
+        std::fs::write(
+            &path,
+            source_config.replacen(
+                &alpha12,
+                &format!(
+                    "contract_profile = \"{}\"",
+                    gs::config::PRODUCT_KEYED_4B3641C2
+                ),
+                1,
+            ),
+        )
+        .unwrap();
+        path
+    } else {
+        let alpha9 = format!("contract_profile = \"{}\"", gs::config::ALPHA9);
+        assert_eq!(source_config.matches(&alpha9).count(), 1);
+        std::path::PathBuf::from(&fixture.config)
+    };
     let mut observer = Command::new(env!("CARGO_BIN_EXE_gs"))
         .env_clear()
         .env("HOME", fixture.temp.path())
         .env("PATH", "/nonexistent")
         .args([
             "--config",
-            &fixture.config,
+            watch_config.to_str().unwrap(),
             "--credential-file",
             &fixture.credential,
             "--non-interactive",
@@ -200,10 +224,14 @@ fn file_admitted_over_public_git_hydrates_by_name_and_id_and_emits_typed_event()
         .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !checkpoint.exists() {
-        assert!(
-            observer.try_wait().unwrap().is_none(),
-            "File watch closed before bootstrap"
-        );
+        if let Some(status) = observer.try_wait().unwrap() {
+            let output = observer.wait_with_output().unwrap();
+            panic!(
+                "File watch closed before bootstrap ({status}); stdout: {}; stderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
         assert!(
             std::time::Instant::now() < deadline,
             "File bootstrap timed out"
