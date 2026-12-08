@@ -120,9 +120,9 @@
   "sourceSha256": {
     "docs/README.md": "7adf34f8d5099f6ffeae9927b62509cf86019b144b35288535c0cafde11865b3",
     "docs/installation.md": "620987c86c8682188afbcbfdb23631680a99030d8e5ebe66141dac0cc3d5fccc",
-    "docs/configuration.md": "ec92dbbdbde6b74e7242dd169717bd333331f484aee367977a1cbf2350f67b0e",
-    "docs/remote-cli.md": "9513561d9abfd5b06dd00cc75daf2290ec2a1e203346e329b93a7d0526af5efc",
-    "docs/watch.md": "190ecd63ff46c568ed1cc2cdfe36d6597a23e81ac434168a362b198cf893dbb8",
+    "docs/configuration.md": "1df1f65773cdac7842aa97aa9b2c58a08cf5fbbaf056346661570609bdef2e9e",
+    "docs/remote-cli.md": "63fab2f8d153bcb3c55d6a5578eea01fbeff69758b335d313457e2901e33b4b0",
+    "docs/watch.md": "860b55b39f3ed06592b2bd0b480513f605d3eb206245e6b86e13a545a1143218",
     "docs/local-runtime.md": "961a2143f56b74ff43a00f2b65dde93d8626ce4c2841e78477faf0ae0ea7a9a6",
     "docs/local-runtime-configuration.md": "e68731e5ec8f2d97235b1e60600e62a410766b0c9a3f713aa645a69e36d448ff",
     "README.md": "da4b02303e22b208970d5978c7cfa7d1617fadeb9055c313d611cbe7329af2d2"
