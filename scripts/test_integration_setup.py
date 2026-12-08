@@ -130,15 +130,50 @@ class NamespaceReadinessTests(unittest.TestCase):
 
 
 class IntegrationStartupTests(unittest.TestCase):
-    def test_waits_for_healthchecked_entrypoints_only(self):
+    def test_starts_dependencies_and_polls_only_healthchecked_entrypoints(self):
         calls = []
+        inspections = []
+
+        def dc(*args, **_kwargs):
+            calls.append(args)
+            return SimpleNamespace(stdout="container-id")
+
+        def run(args, **_kwargs):
+            inspections.append(args)
+            return SimpleNamespace(stdout="running|healthy")
+
         test_integration.start_integration_services(
-            lambda *args: calls.append(args)
+            dc,
+            run,
         )
         self.assertEqual(
-            [("up", "--detach", "--wait", "--wait-timeout", "180", "api", "controller-manager")],
+            [
+                ("up", "--detach", "api", "controller-manager"),
+                ("ps", "--quiet", "api"),
+                ("ps", "--quiet", "controller-manager"),
+            ],
             calls,
         )
+        self.assertEqual(len(inspections), 2)
+
+    def test_health_wait_has_a_bounded_timeout(self):
+        dc = lambda *_args, **_kwargs: SimpleNamespace(stdout="container-id")
+        run = lambda *_args, **_kwargs: SimpleNamespace(stdout="running|starting")
+        with patch.object(test_integration.time, "monotonic", side_effect=[0, 0, 2]):
+            with patch.object(test_integration.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, "did not become healthy"):
+                    test_integration.start_integration_services(dc, run, timeout=1)
+
+    def test_fails_fast_with_unhealthy_or_exited_diagnostics(self):
+        dc = lambda *_args, **_kwargs: SimpleNamespace(stdout="container-id")
+        for state, message in (
+            ("running|unhealthy", "became unhealthy"),
+            ("exited|none", "exited before becoming healthy"),
+        ):
+            with self.subTest(state=state):
+                run = lambda *_args, state=state, **_kwargs: SimpleNamespace(stdout=state)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    test_integration.start_integration_services(dc, run)
 
 
 if __name__ == "__main__":
