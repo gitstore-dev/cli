@@ -76,6 +76,10 @@ def cli_command(config, credential, args, timeout=600):
     return output.get("data", output)
 
 
+def retry_system_git_probe(status):
+    return status in (403, 404, 409, 503)
+
+
 def assert_partial_local_preview(preview):
     expected = {
         "planOnly": True,
@@ -230,6 +234,7 @@ def main():
     )
     deadline = time.monotonic() + 120
     system_refs = b""
+    last_status = None
     while True:
         request = urllib.request.Request(system_url, headers={"Authorization": "Basic " + auth})
         try:
@@ -238,12 +243,14 @@ def main():
                     system_refs = response.read()
                     break
         except urllib.error.HTTPError as error:
-            if error.code in (401, 403):
+            last_status = error.code
+            if error.code == 401:
                 fail("Synthetic Git credentials were rejected")
-            if error.code not in (404, 409, 503):
+            if not retry_system_git_probe(error.code):
                 fail(f"System Git repository check failed with HTTP {error.code}")
         if time.monotonic() >= deadline:
-            fail("Namespace system Git repository did not become available")
+            suffix = f" (last HTTP {last_status})" if last_status else ""
+            fail("Namespace system Git repository did not become available" + suffix)
         time.sleep(0.5)
 
     if b"refs/heads/" not in system_refs:
