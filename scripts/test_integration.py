@@ -48,8 +48,40 @@ def validate_latest_git_service_probe(compose, env):
         raise RuntimeError('latest API must wait for the external git-service TCP probe')
 
 
-def start_integration_services(dc):
-    dc('up', '--detach', '--wait', '--wait-timeout', '180', 'api', 'controller-manager')
+def start_integration_services(dc, run, timeout=180):
+    dc('up', '--detach', 'api', 'controller-manager')
+    deadline = time.monotonic() + timeout
+    states = {}
+    while True:
+        ready = True
+        for service in ('api', 'controller-manager'):
+            container = dc('ps', '--quiet', service, capture_output=True, text=True).stdout.strip()
+            if not container:
+                states[service] = 'not created'
+                ready = False
+                continue
+            state = run(
+                [
+                    'docker', 'inspect', '--format',
+                    '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}',
+                    container,
+                ],
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            states[service] = state
+            if state.startswith(('exited|', 'dead|')):
+                raise RuntimeError(f'{service} exited before becoming healthy ({state})')
+            if state == 'running|unhealthy':
+                raise RuntimeError(f'{service} became unhealthy before readiness')
+            if state != 'running|healthy':
+                ready = False
+        if ready:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f'integration services did not become healthy: {states}')
+        time.sleep(min(1, remaining))
 
 
 def main():
@@ -180,7 +212,7 @@ def main():
                         '{{index .Config.Labels "org.opencontainers.image.revision"}}', image], capture_output=True, text=True).stdout.strip()
                     if revision != os.environ['GITSTORE_CI_API_REVISION']:
                         raise RuntimeError('local API image source revision label mismatch; refusing v2 seed startup')
-            start_integration_services(dc)
+            start_integration_services(dc, run)
 
             def endpoint(port):
                 address = dc('port', 'api', str(port), capture_output=True, text=True).stdout.strip()
@@ -208,7 +240,8 @@ def main():
             graphql('mutation($input:CreateNamespaceInput!){createNamespace(input:$input){namespace{id}}}',
                     {'input': {'apiVersion': 'gitstore.dev/v1beta1', 'kind': 'Namespace',
                                'metadata': {'name': namespace}, 'spec': {'title': 'CLI CI', 'tier': 'ORGANIZATION'}}})
-            wait_for_namespace_ready(graphql, namespace)
+            if args.seed_v2:
+                wait_for_namespace_ready(graphql, namespace)
             # These exact readiness errors occur before mutation admission; all
             # other errors fail immediately rather than risking duplicate submissions.
             deadline = time.monotonic() + 120
