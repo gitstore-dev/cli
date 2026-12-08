@@ -43,21 +43,43 @@ identity fields. No daemon, browser login or Git executable is required.
 For GitStore alpha.9, explicitly select
 `contract_profile = "gitstore-alpha9-2026-11-05"` and configure the Admin endpoint
 including `/admin/graphql`. The legacy `m0-2026-10-27` profile keeps its original
-File selector. The alpha.9 profile supports File name or ID reads, full core
-resource JSON/YAML reads/lists and exact Namespace/Repository creation inputs.
-File IDs need no namespace. There is no File write mapping. These client
-additions have controlled validation; shipped-version acceptance is still open.
+File selector. The alpha.9 profile supports File name or ID reads, non-Product
+core resource JSON/YAML reads/lists and exact Namespace/Repository creation inputs.
+File IDs need no namespace. There is no File write mapping. Product operations are
+unsupported on M0 and alpha.9 server schemas. Use an alpha.12 context for current
+Product operations; no separate Product profile is required. These client additions
+have controlled validation; shipped-version acceptance is still open.
 
 To also list Files and service accounts, select
 `contract_profile = "gitstore-alpha12-2026-11-26"`. It accepts everything the alpha.9
-profile does, plus `gs list file` and `gs list serviceaccount`; `gs list variant` and
-`gs read variant` already work from alpha.9. Typed watches still require the alpha.9
-profile. A command that needs a newer profile than the selected one fails with
+profile does for non-Product operations, plus `gs list file` and
+`gs list serviceaccount`; `gs list variant` and `gs read variant` remain available
+from alpha.9. Product operations under this context use the current keyed schema
+documented below. Typed watches require alpha.9 or the source-bound Product profile.
+A command that needs an incompatible
+profile fails with
 `UNSUPPORTED_CAPABILITY` before any request.
 Selecting the remote contract does not change local runtime image pins.
 
-Use `gs read product NAME --authoring -o markdown` for a writable Markdown
-projection. Product/Category bodies preserve Unicode and line endings. Export
+Product operations under the alpha.12 context use the current keyed option schema,
+bound to GitStore source revision
+[`4b3641c237bab2eb1f358e602d8b01eefd121d6c`](../runtime/profiles/product-keyed-4b3641c2-evidence.json);
+this evidence is not a moving `latest` alias, release claim, or discovery mechanism.
+No separate Product opt-in profile is required for create, read, list, delete or
+writable Markdown export. Product options are `key` plus
+`inline { title dataType values { key title } }` for these operations.
+Product `categoryRef` remains its separate
+existing resource reference. Create/delete responses return Product identity only;
+use read/list for complete option values. No option-reference form or legacy string-value
+conversion is supported. M0 and alpha.9 Product schemas are unsupported; no fallback
+query or profile inference is attempted. Product watches still require the separate
+source-bound Product profile because alpha.12 changed bookmark/resume semantics.
+ProductVariant read/list fail before a request under that profile because the same
+upstream revision changed its projection independently. See the
+[recorded source evidence](../runtime/profiles/product-keyed-4b3641c2-evidence.json).
+
+With the alpha.12 context, use `gs read product NAME --authoring -o markdown`
+for a writable Markdown projection. Product/Category bodies preserve Unicode and line endings. Export
 omits controller status and server metadata; resolved reference identity fields
 are read-only. Unknown/unrepresentable author fields fail explicitly, including
 nonempty Namespace/Repository body. Extended Namespace push-policy groups and
@@ -66,10 +88,11 @@ groups cannot silently become a lossless authoring export. Plain Markdown
 presentation without `--authoring` remains unsupported.
 
 `gs api-resources` and `gs explain product.spec.title` use local built-in
-alpha.9 knowledge and require no configuration, credentials, network or daemon.
-Use their explicit `--profile m0-2026-10-27` option to inspect legacy availability.
-Their output includes the source revision, profile, field types, writable fields
-and implemented operations. Selected context configuration is not consulted.
+contract knowledge and require no configuration, credentials, network or daemon.
+Their `--profile` option accepts the recorded M0, alpha.9, alpha.12 and keyed-Product
+profiles; the default alpha.12 view includes current Product option input/output
+field details. Their output includes the source revision, profile, field types, writable
+fields and implemented operations. Selected context configuration is not consulted.
 Arbitrary CRDs, server discovery and author updates remain gated. Typed name/label
 watches are available in this explicit profile; see [watch behavior](watch.md).
 
@@ -82,7 +105,8 @@ provider = "static-users"
 username = "operator"
 ```
 
-The context must also select the alpha.9 profile. This mode extends the GraphQL
+The context must also select a profile with the verified alpha.9 auth contract,
+such as alpha.9 or alpha.12. This mode extends the GraphQL
 credential identity with provider, version and username; it does not reuse an
 unqualified legacy entry or Git/registry credential. The OS store remains the
 default. An unavailable or locked store fails without prompting or fallback.

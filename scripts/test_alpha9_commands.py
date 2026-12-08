@@ -44,7 +44,7 @@ class Alpha9(Commands):
             metadata['namespace'] = 'gs-m1-ci'
         spec = {'Namespace': dict(title='CLI alpha.9 fixture', tier='ORGANIZATION'),
                 'Repository': dict(defaultBranch='main', visibility='PRIVATE', storageClass='standard'),
-                'Product': dict(title='Café ü'), 'CategoryTaxonomy': dict(title='Café ü')}[kind]
+                'CategoryTaxonomy': dict(title='Café ü')}[kind]
         document = self.directory / (name + '.md')
         document.write_text('---\n' + json.dumps(dict(
             apiVersion='gitstore.dev/v1beta1' if kind in ('Namespace', 'Repository') else 'catalog.gitstore.dev/v1beta1',
@@ -52,8 +52,8 @@ class Alpha9(Commands):
             ('' if kind in ('Namespace', 'Repository') else 'Café\n\n'))
         return self.invoke(['create', '-f', str(document)])['items'][0]['resource']
 
-    def test_scoped_create_full_projection_and_product_markdown_fidelity(self):
-        for kind, command in [('Namespace', 'namespace'), ('Repository', 'repository'), ('Product', 'product'), ('CategoryTaxonomy', 'category')]:
+    def test_scoped_create_full_projection_and_category_markdown_fidelity(self):
+        for kind, command in [('Namespace', 'namespace'), ('Repository', 'repository'), ('CategoryTaxonomy', 'category')]:
             with self.subTest(kind=kind):
                 name = 'alpha9-' + uuid.uuid4().hex[:12]
                 created = self.create(kind, name)
@@ -62,7 +62,7 @@ class Alpha9(Commands):
                     self.assertEqual(resource['metadata']['name'], name)
                     self.assertIn('status', resource)
                     self.assertIn('spec', resource)
-                    if kind in ('Product', 'CategoryTaxonomy'):
+                    if kind == 'CategoryTaxonomy':
                         markdown = self.invoke(['read', command, name, '--authoring', '-o', 'markdown'], raw=True)
                         self.assertTrue(markdown.endswith('Café\n\n'))
                         self.assertNotIn('observedGeneration:', markdown)
@@ -128,9 +128,9 @@ class Alpha9(Commands):
             self.fail('watch closed: ' + process.stderr.read().decode())
         return json.loads(line)
 
-    def test_all_five_typed_bootstraps_and_four_authoring_events(self):
+    def test_four_typed_bootstraps_and_three_authoring_events(self):
         for kind, manifest in [('namespace', 'Namespace'), ('repository', 'Repository'),
-                               ('product', 'Product'), ('category', 'CategoryTaxonomy'), ('file', None)]:
+                               ('category', 'CategoryTaxonomy'), ('file', None)]:
             with self.subTest(kind=kind):
                 name = 'watch-' + uuid.uuid4().hex[:12]
                 process, checkpoint = self.watch(kind, name if manifest else None)

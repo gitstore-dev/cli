@@ -98,6 +98,9 @@ impl Kind {
             return Ok(());
         };
         match self {
+            Self::Variant if crate::config::source_bound_product_profile(profile) => Err(
+                Error::unsupported("ProductVariant requires a separately verified schema profile"),
+            ),
             Self::Variant if !crate::config::alpha9_or_later(profile) => Err(Error::unsupported(
                 "variant requires the alpha.9 or newer contract profile",
             )),
@@ -289,8 +292,8 @@ pub fn selection_for_profile(
     }))
 }
 fn profile_fields(kind: Kind, profile: Option<&str>) -> String {
-    if crate::config::alpha9_or_later(profile) {
-        crate::projections::fields(kind)
+    if kind == Kind::Product || crate::config::alpha9_or_later(profile) {
+        crate::projections::fields_for_profile(kind, profile)
     } else {
         kind.fields()
     }
@@ -385,17 +388,25 @@ pub fn list(
         json!({"items":edges.iter().map(|e|e["node"].clone()).collect::<Vec<_>>(),"pageInfo":data["pageInfo"]}),
     )
 }
-pub fn delete(client: &Client, s: &Selection, n: Option<&str>, f: Format) -> Result<Value> {
+pub fn delete(
+    client: &Client,
+    s: &Selection,
+    n: Option<&str>,
+    f: Format,
+    profile: Option<&str>,
+) -> Result<Value> {
     let k = Kind::parse(&s.kind)?;
     k.can_delete()?;
-    let obj = read(client, s, n, f, None)?;
+    k.check_profile(false, profile)?;
+    let obj = read(client, s, n, f, profile)?;
     let id = obj["id"]
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| Error::remote("Lookup did not return an ID"))?;
     let field = format!("delete{}", k.type_name());
+    let fields = crate::projections::mutation_result_fields(k, profile);
     let r = graphql::validate(
-        json!({"query":format!("mutation Delete($input:Delete{}Input!){{{field}(input:$input){{outcome {}{{{}}}}}}}",k.type_name(),k.field(),k.fields()),"variables":{"input":{"id":id}}}),
+        json!({"query":format!("mutation Delete($input:Delete{}Input!){{{field}(input:$input){{outcome {}{{{fields}}}}}}}",k.type_name(),k.field()),"variables":{"input":{"id":id}}}),
     )?;
     let result = checked(client, &r, f)?;
     let p = &result["data"][&field];
@@ -414,6 +425,122 @@ mod not_found_tests {
     use super::*;
     fn not_found() -> Error {
         Error::new(4, "NOT_FOUND", "GraphQL target not found")
+    }
+
+    #[cfg(test)]
+    mod profile_projection_tests {
+        use super::*;
+        use crate::{cli::Selection, config};
+
+        #[test]
+        fn product_projection_uses_current_keyed_schema_for_every_context() {
+            let current = profile_fields(Kind::Product, Some(config::ALPHA12));
+            assert!(
+                current.contains("options { key inline { title dataType values { key title } } }")
+            );
+            assert!(!current.contains("options { name title values }"));
+
+            let selection = Selection {
+                kind: "product".into(),
+                name: Some("tee".into()),
+                id: None,
+            };
+            let request =
+                selection_for_profile(&selection, Some("shop"), Some(config::ALPHA12)).unwrap();
+            assert!(
+                request.envelope["query"]
+                    .as_str()
+                    .unwrap()
+                    .contains("options { key inline { title dataType values { key title } } }")
+            );
+            let request = list_request_for_profile(
+                Kind::Product,
+                Some("shop"),
+                1,
+                None,
+                Some(config::ALPHA12),
+            )
+            .unwrap();
+            assert!(
+                request.envelope["query"]
+                    .as_str()
+                    .unwrap()
+                    .contains("options { key inline { title dataType values { key title } } }")
+            );
+            for profile in [
+                Some(config::ALPHA9),
+                Some(config::ALPHA12),
+                Some("m0-2026-10-27"),
+                None,
+            ] {
+                let request = selection_for_profile(&selection, Some("shop"), profile).unwrap();
+                assert!(
+                    request.envelope["query"]
+                        .as_str()
+                        .unwrap()
+                        .contains("options { key inline { title dataType values { key title } } }")
+                );
+                let request =
+                    list_request_for_profile(Kind::Product, Some("shop"), 1, None, profile)
+                        .unwrap();
+                assert!(
+                    request.envelope["query"]
+                        .as_str()
+                        .unwrap()
+                        .contains("options { key inline { title dataType values { key title } } }")
+                );
+            }
+        }
+
+        #[test]
+        fn changed_product_variant_projection_fails_before_request() {
+            let selection = Selection {
+                kind: "variant".into(),
+                name: Some("tee-m".into()),
+                id: None,
+            };
+            assert!(
+                selection_for_profile(
+                    &selection,
+                    Some("shop"),
+                    Some(config::PRODUCT_KEYED_4B3641C2)
+                )
+                .is_err()
+            );
+            assert!(
+                list_request_for_profile(
+                    Kind::Variant,
+                    Some("shop"),
+                    1,
+                    None,
+                    Some(config::PRODUCT_KEYED_4B3641C2)
+                )
+                .is_err()
+            );
+        }
+
+        #[test]
+        fn product_mutations_return_identity_while_reads_keep_full_options_without_profile_opt_in()
+        {
+            let profile = None;
+            let mutation = crate::projections::mutation_result_fields(Kind::Product, profile);
+            assert!(mutation.contains("metadata"));
+            assert!(!mutation.contains("options"));
+            assert!(!mutation.contains("status"));
+
+            let selection = Selection {
+                kind: "product".into(),
+                name: Some("tee".into()),
+                id: None,
+            };
+            let read = selection_for_profile(&selection, Some("shop"), profile).unwrap();
+            assert!(
+                read.envelope["query"]
+                    .as_str()
+                    .unwrap()
+                    .contains("options { key inline { title dataType values { key title } } }")
+            );
+        }
     }
     fn explain(kind: Kind, name: Option<&str>, id: Option<&str>, listing: bool) -> Error {
         explain_not_found(
@@ -512,6 +639,11 @@ mod not_found_tests {
                 .check_profile(true, Some(ALPHA12))
                 .is_ok()
         );
+        for profile in [m0, Some(ALPHA9), Some(ALPHA12), None] {
+            assert!(Kind::Product.check_profile(true, profile).is_ok());
+            assert!(Kind::Product.check_profile(false, profile).is_ok());
+        }
+        assert!(Kind::Product.can_delete().is_ok());
         for kind in [Kind::Variant, Kind::File, Kind::ServiceAccount] {
             assert!(kind.check_profile(true, None).is_ok());
         }

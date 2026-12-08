@@ -24,9 +24,13 @@ Validation rules:
   fields and unsupported config versions fail rather than being silently ignored.
 - Effective field precedence is `flags > environment > selected context > defaults`.
   Report a source for each effective non-secret value.
-- A configured `contract_profile` is an explicit compatibility selection; this
-  increment accepts only `m0-2026-10-27` for built-in resource/Git mappings.
-  It is not proof that an arbitrary deployment conforms; live evidence is separate.
+- A configured `contract_profile` is an explicit compatibility selection. This
+  increment records M0, alpha.9, alpha.12 and the source-bound keyed-Product
+  evidence. Product create/read/list/delete and authoring use the current keyed
+  schema in an alpha.12 context; M0 and alpha.9 Product schemas are unsupported.
+  Product watches and Variant read/list remain on the separate source-bound
+  profile. Profile selection is not
+  proof that an arbitrary deployment conforms; live evidence is separate.
 - `git_endpoint` is independently configured, never derived from GraphQL ports/path.
 
 Transition: parse and validate candidate selection → persist atomically → make active.
@@ -89,8 +93,10 @@ Required frontmatter: `apiVersion`, `kind`, `metadata.name`, resolved
 `CategoryTaxonomy`; API version is `catalog.gitstore.dev/v1beta1`. Metadata permits
 only name/namespace/labels/annotations. Labels and annotations follow public input
 shape constraints; spec uses the exact kind-specific input projection in the
-upstream contract. Status, owner references, placement hints, unknown fields and
-output-only reference identity fields fail validation.
+upstream contract. Product option definitions use the current source-bound keyed schema under alpha.12
+exact `key`, `inline.title`, `inline.dataType`, and per-value `key`/`title` shape;
+legacy Product option shapes fail before requests. Status, owner references,
+placement hints, unknown fields and output-only reference identity fields fail validation.
 
 If frontmatter and explicit namespace disagree, fail before submission. A missing
 namespace may use effective selection; the resulting request must have one namespace.

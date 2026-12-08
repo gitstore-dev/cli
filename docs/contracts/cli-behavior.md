@@ -280,10 +280,11 @@ request to another endpoint or selector. Evidence: [alpha.9 source contracts](..
 This does not upgrade the local runtime's alpha.8 image/schema pins.
 
 Alpha.9 now selects full schema-verified metadata/spec/status/body projections
-for core resource JSON/YAML reads and bounded lists. Tables remain concise.
+for supported non-Product core resource JSON/YAML reads and bounded lists.
+Product operations are unsupported under this older schema profile. Tables remain concise.
 `read --authoring -o markdown` emits only representable writable projections for
-Namespace/Repository/Product/Category; it rejects unsupported kinds and nonempty
-scoped bodies. Controller status/server metadata and reference identity fields
+Namespace/Repository/Category; Product authoring uses the current keyed schema in
+an alpha.12 context. It rejects unsupported kinds and nonempty scoped bodies. Controller status/server metadata and reference identity fields
 are excluded explicitly. Unwritable extended spec groups are rejected, not
 silently dropped. Namespace/Repository create accepts their exact public input
 fields with `gitstore.dev/v1beta1`; Namespace omits namespace selection and
@@ -296,7 +297,7 @@ atomic refresh persistence and confirmed `logout --remote`; uncertain rotation i
 not blindly retried. Local status/logout keep their narrower scope. See
 [auth configuration](../configuration.md).
 
-Typed alpha.9 name/label watches cover Namespace/Repository/Product/Category/File,
+Typed alpha.9 name/label watches cover Namespace/Repository/Category/File,
 with per-kind future-change bootstrap, bounded NDJSON and bound private durable
 checkpoints. Expiry/gaps require explicit recovery; duplicates are possible.
 ID watches remain DEP-018 and Collection remains DEP-002. See
@@ -305,15 +306,17 @@ revocation guarantee is implied.
 
 ## Alpha.12 remote contract selection
 
-`contract_profile = "gitstore-alpha12-2026-11-26"` accepts everything the alpha.9 profile
-does (reads, hydrated export, authoring, auth, projections) and adds three list capabilities.
+`contract_profile = "gitstore-alpha12-2026-11-26"` accepts the supported alpha.9
+operations (reads, hydrated export, authoring, auth, projections), adds three list
+capabilities, and uses the current keyed Product schema. M0 and alpha.9 Product
+schemas remain unsupported.
 Evidence: [alpha.12 source contracts](../../runtime/profiles/alpha12-evidence.json); the
 three schema files are byte-identical in GitStore alpha.11 and alpha.12, and the generated
 queries passed GraphQL validation against a running alpha.11 server.
 
 | Command | Server field | Profile |
 | --- | --- | --- |
-| `gs list variant`, `gs read variant <name>` | `productVariants(namespace)`, `productVariant(by)` | alpha.9 or newer |
+| `gs list variant`, `gs read variant <name>` | `productVariants(namespace)`, `productVariant(by)` | alpha.9/alpha.12; not the source-bound Product profile |
 | `gs list file` | `files(namespace)` | alpha.12 |
 | `gs list serviceaccount` | `serviceAccounts` (cluster-scoped, no namespace) | alpha.12 |
 
@@ -328,3 +331,22 @@ are not implemented; delete, create and watch for these kinds fail unsupported. 
 keeps requiring the alpha.9 profile because alpha.12 changed bookmark and resume semantics.
 Upstream File list does not close DEP-007: upload, payload/LFS and credential readiness
 remain open.
+
+## Current Product schema
+
+Product create/read/list/delete and authoring export in an alpha.12 context use the
+current keyed schema, backed by
+[the committed Product schema evidence](../../runtime/profiles/product-keyed-4b3641c2-evidence.json).
+Create/read/list/delete and authoring export use the exact keyed option
+projection: option `key`, `inline.title`, `inline.dataType`, and each value's
+independent `key` and `title`. `categoryRef` remains its separate resource reference.
+No legacy string-value conversion or alternate GraphQL write fallback is implemented.
+No separate Product opt-in profile is required; M0 and alpha.9 Product schemas are
+unsupported. Product create/delete mutation responses include identity only because
+the source-bound API returns `context canceled` for nested Product option-value/status
+fields; full option values are returned by read/list. The alpha.12 context retains
+its broader list and seed capabilities. Product watch still requires the separate
+source-bound Product profile because alpha.12 changed bookmark/resume semantics.
+ProductVariant read/list remain available under alpha.12; the separate source-bound
+Product profile rejects them because that revision changed their selection fields
+independently.

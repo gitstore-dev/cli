@@ -10,10 +10,11 @@ helpers are never embedded in the CLI or core services.
 For v1 and category-only v2 target reads/submission, use a provisioned, empty
 repository and a namespace containing no categories. Configure the independent
 public GraphQL and Git endpoints and credentials as in
-[configuration](configuration.md). The target must implement the explicitly
-selected `gitstore-alpha12-2026-11-26` contract profile, including repository-scoped
-namespace inference. Setting this profile is an operator assertion about that
-deployment, not automatic server capability discovery or an upgrade.
+[configuration](configuration.md). The target must implement an explicitly selected
+alpha.12-capable profile (`gitstore-alpha12-2026-11-26`), including
+repository-scoped namespace inference.
+Setting a profile is an operator assertion about that deployment, not automatic
+server capability discovery or an upgrade.
 
 Preview target identity, artifact digests, counts, conflicts and batch boundaries:
 
@@ -46,16 +47,17 @@ never sent to the registry or redirects.
 The v2 envelope declares its selection and resource inventory. The reader
 validates the envelope, bytes, checksums, paths, dependencies and supported
 resource profiles before target writes; bundle content is data-only and is
-never executed. Category packages use the v1 seed-owned Git workspace, target
+never executed. category packages use the v1 seed-owned Git workspace, target
 reads, exact conflict checks, durable receipts and resume reconciliation. This
-path requires the selected alpha.12 contract profile; deployment qualification
+path requires a selected alpha.12-capable contract profile; deployment qualification
 and terminal admission/readiness remain unverified. Use `--package` to select
 another v2 release, such as the category full package.
 
 V2 Role/RoleBinding packages use the public GraphQL query and create operations,
 under the server's authorization for each request. RBAC-only imports require a
-selected GraphQL context and namespace, not Git selectors, a Git identity or
-the category alpha.12 profile. Before any writes, each distinct
+selected GraphQL context and namespace, not Git selectors or a Git identity; the
+selected profile must satisfy the seed command's alpha.12 capability gate. Before
+any writes, each distinct
 `requirements.groups` identifier must be acknowledged exactly once with
 `--attest-group <identifier>`; repeat the flag for multiple groups. This is an
 operator assertion (`operator-attested-not-server-verified`), not a claim that
@@ -147,7 +149,7 @@ offline. The reviewed v0.1.0 archive/manifest pairing remains available for
 explicit v1 compatibility. No external ORAS/Git/Python is required.
 
 **Working v2 category submission:** the default v2 starter is executable when
-the selected target satisfies the alpha.12 contract. Use an absolute state
+the selected target satisfies the alpha.12 capability contract. Use an absolute state
 directory under an existing owned parent:
 
 ```sh

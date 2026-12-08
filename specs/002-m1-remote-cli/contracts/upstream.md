@@ -19,6 +19,9 @@ Implementation records source hashes and reusable nonsecret contract fixtures in
 Validate client query selections and inputs against that snapshot, not table labels
 alone. A deployment must be explicitly configured for the compatible profile;
 incompatible schema/auth responses fail without alternate routes or write fallbacks.
+The Product row and author shape below describe the historical M0 source snapshot.
+They do not authorize Product operations under M0 or alpha.9. Under an alpha.12
+context, Product operations use the current source-bound keyed schema below.
 
 ## GraphQL route and authentication
 
@@ -68,10 +71,11 @@ Require explicit resolved namespace even though GraphQL metadata has an empty de
 
 Reference author projection supports apiVersion/kind/name/namespace only; name is
 required. Reject returned UID/resourceVersion fields used as author fields. Media
-entries use `fileRef` with name/kind/optional. Product options use name/title/values,
-with name and values required. Lifecycle state is `ACTIVE` or `RETIRED`; enforce the
-exact nested input shape rather than treating lifecycle as a free string. T007/T023
-capture all required/null/default/enum constraints in typed DTOs and contract tests.
+entries use `fileRef` with name/kind/optional. The historical M0 Product option
+shape is recorded here as baseline evidence only; it is not accepted by current
+Product commands. Lifecycle state is `ACTIVE` or `RETIRED`; enforce the exact nested
+input shape rather than treating lifecycle as a free string. T007/T023 capture all
+required/null/default/enum constraints in typed DTOs and contract tests.
 Do not add repository/path placement hints or project hydrated output wholesale into
 mutation input. Raw body maps directly to the public create input.
 
@@ -80,6 +84,35 @@ body and server-selected placement. Payload `product`/`category` is nullable; ev
 errors and returned identity before claiming success. A returned object does not
 verify controller readiness. A commit may survive later failure; retain known revision
 and mark uncertainty where server response lacks enough evidence.
+
+## Current Product schema profile
+
+The current Product schema is bound to GitStore
+revision `4b3641c237bab2eb1f358e602d8b01eefd121d6c`; field evidence is recorded in
+[`runtime/profiles/product-keyed-4b3641c2-evidence.json`](../../../runtime/profiles/product-keyed-4b3641c2-evidence.json).
+Product create/read/list/delete and authoring export use these keyed option types
+in the existing alpha.12 context; no separate Product opt-in is required. Product
+watch remains on the source-bound profile because alpha.12 journal semantics differ.
+
+| Type | Exact fields |
+| --- | --- |
+| `ProductOptionDefinitionInput` / output | `key: String!`, `inline: InlineChoiceDefinitionInput!` / `InlineChoiceDefinition!` |
+| `InlineChoiceDefinitionInput` / output | `title: String!`, `dataType: ProductOptionDataType!`, `values: [ChoiceValueDefinitionInput!]!` / `[ChoiceValueDefinition!]!` |
+| `ChoiceValueDefinitionInput` / output | `key: String!`, `title: String!` |
+| `ProductOptionDataType` | `CHOICE` |
+
+No reference form or old `name/title/values` conversion is supported. Preserve
+option and value keys, inline titles/dataType and `categoryRef` exactly. Product
+create/delete mutation results return identity only; full read/list selections
+carry all option values. In the source-bound API, nested Product mutation
+option-value/status selections returned `context canceled` during controlled
+integration, so the CLI does not claim those omitted mutation fields as output.
+M0 and alpha.9 servers use older Product schemas and do not support these current
+Product selections. There is no legacy conversion, introspection or write fallback.
+The alpha.12 context retains
+its File/ServiceAccount list capabilities; ProductVariant read/list remain available
+under alpha.12 but are not supported under the source-bound Product profile because
+its projection also changed. Seed bundle compatibility is independent.
 
 All included delete inputs require global `id`; resolve name through public typed
 lookup first. Payload contains nullable resource and `outcome` of

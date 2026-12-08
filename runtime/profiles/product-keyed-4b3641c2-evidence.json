@@ -1,0 +1,58 @@
+{
+  "profile": "gitstore-product-keyed-4b3641c2",
+  "sourceRepository": "https://github.com/gitstore-dev/GitStore",
+  "sourceRevision": "4b3641c237bab2eb1f358e602d8b01eefd121d6c",
+  "sourceDate": "2026-12-04",
+  "scope": "Current Product option schema evidence for input, create, read, list, delete, watch, and writable Markdown projection. Product create/read/list/delete and export use this schema in alpha.12 contexts; Product watch alone requires the source-bound profile because journal semantics differ. This profile is not a release alias or server-version discovery mechanism.",
+  "sourceFiles": {
+    "productSchema": {
+      "path": "shared/schemas/admin/product.graphqls",
+      "gitBlob": "23a552a48512a75f0acb4e885086709de3af837e"
+    },
+    "productVariantSchema": {
+      "path": "shared/schemas/admin/product_variant.graphqls",
+      "changedFromAlpha12": true,
+      "cliSupport": "Read/list are rejected under this profile; the alpha.12 selectedOptions projection is incompatible."
+    },
+    "additionalPublicSchema": {
+      "path": "shared/schemas/admin/admission_report.graphqls",
+      "cliSupport": "Not implemented by this profile."
+    }
+  },
+  "productOptionInput": {
+    "ProductOptionDefinitionInput": {
+      "key": "String!",
+      "inline": "InlineChoiceDefinitionInput!"
+    },
+    "InlineChoiceDefinitionInput": {
+      "title": "String!",
+      "dataType": "ProductOptionDataType!",
+      "values": "[ChoiceValueDefinitionInput!]!"
+    },
+    "ChoiceValueDefinitionInput": {
+      "key": "String!",
+      "title": "String!"
+    },
+    "ProductOptionDataType": ["CHOICE"]
+  },
+  "productOptionOutput": {
+    "ProductOptionDefinition": {
+      "key": "String!",
+      "inline": "InlineChoiceDefinition!"
+    },
+    "InlineChoiceDefinition": {
+      "title": "String!",
+      "dataType": "ProductOptionDataType!",
+      "values": "[ChoiceValueDefinition!]!"
+    },
+    "ChoiceValueDefinition": {
+      "key": "String!",
+      "title": "String!"
+    }
+  },
+  "compatibility": {
+    "alpha9": "Current keyed Product operations are unsupported under the alpha.9 Product schema; no legacy Product option conversion is implemented.",
+    "alpha12": "Current keyed Product operations are available in the alpha.12 context without a separate Product profile; no legacy Product option conversion is implemented.",
+    "selection": "The Product field selection is bound to sourceRevision; no introspection, fallback, or Product profile opt-in is required for alpha.12."
+  }
+}

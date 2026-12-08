@@ -380,6 +380,7 @@ fn receive(socket: &mut Socket, deadline: Instant) -> Result<Value> {
         }
     }
 }
+
 fn graphql_error(errors: &Value) -> Error {
     let Some(errors) = errors.as_array().filter(|items| !items.is_empty()) else {
         return named("WATCH_PROTOCOL", "Malformed watch error payload");
@@ -472,7 +473,13 @@ fn write_line(value: &Value, deadline: Instant) -> Result<()> {
     }
     Ok(())
 }
-fn subscription(kind: Kind, namespace: Option<&str>, selector: &Value, cursor: &str) -> Value {
+fn subscription(
+    kind: Kind,
+    namespace: Option<&str>,
+    selector: &Value,
+    cursor: &str,
+    profile: Option<&str>,
+) -> Value {
     let (field, _) = metadata(kind).expect("preflight verified typed watch kind");
     let (parameter, argument, namespace_field) = if kind == Kind::Namespace {
         ("", "", "")
@@ -484,7 +491,7 @@ fn subscription(kind: Kind, namespace: Option<&str>, selector: &Value, cursor: &
         variables["namespace"] = json!(namespace);
     }
     json!({"id":"gs-watch","type":"subscribe","payload":{"operationName":"Watch",
-        "query":format!("subscription Watch($selector:LabelSelectorInput,$resourceVersion:String{parameter}){{{field}({argument}selector:$selector,resourceVersion:$resourceVersion){{type name {namespace_field} resourceVersion {}{{{}}}}}}}",kind.field(),crate::projections::fields(kind)),"variables":variables}})
+        "query":format!("subscription Watch($selector:LabelSelectorInput,$resourceVersion:String{parameter}){{{field}({argument}selector:$selector,resourceVersion:$resourceVersion){{type name {namespace_field} resourceVersion {}{{{}}}}}}}",kind.field(),crate::projections::fields_for_profile(kind, profile)),"variables":variables}})
 }
 
 fn stream(
@@ -618,12 +625,9 @@ fn stream(
 
 pub fn dispatch(cli: &Cli, effective: &Effective, args: &WatchArgs) -> Result<()> {
     effective.profile()?;
-    if effective.context.contract_profile.as_deref() != Some("gitstore-alpha9-2026-11-05") {
-        return Err(Error::unsupported(
-            "Typed watches require the alpha.9 contract profile",
-        ));
-    }
+    let profile = effective.context.contract_profile.as_deref();
     let kind = Kind::parse(&args.kind)?;
+    watch_profile(kind, profile)?;
     let (_, bootstrap) = metadata(kind)?;
     if kind == Kind::Namespace && cli.namespace.is_some() {
         return Err(Error::usage(
@@ -640,7 +644,7 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &WatchArgs) -> Result<()
     }
     let scope = Scope {
         application_version: env!("CARGO_PKG_VERSION").into(),
-        profile: "gitstore-alpha9-2026-11-05".into(),
+        profile: profile.expect("checked above").into(),
         identity: credentials::key(effective, "graphql"),
         kind: kind.manifest().into(),
         namespace,
@@ -716,6 +720,7 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &WatchArgs) -> Result<()
                     store.scope().namespace.as_deref(),
                     &store.scope().selector,
                     cursor,
+                    profile,
                 ),
             )?;
             let result = stream(
@@ -780,5 +785,54 @@ pub fn dispatch(cli: &Cli, effective: &Effective, args: &WatchArgs) -> Result<()
                 return Err(error);
             }
         }
+    }
+}
+
+fn watch_profile(kind: Kind, profile: Option<&str>) -> Result<()> {
+    if !matches!(
+        profile,
+        Some(crate::config::ALPHA9 | crate::config::PRODUCT_KEYED_4B3641C2)
+    ) {
+        return Err(Error::unsupported(
+            "Typed watches require the alpha.9 or keyed-Product contract profile",
+        ));
+    }
+    if kind == Kind::Product && !crate::config::source_bound_product_profile(profile) {
+        return Err(Error::unsupported(
+            "Product watches require the current keyed Product schema; M0 and alpha.9 Product schemas are unsupported",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod profile_query_tests {
+    use super::*;
+
+    #[test]
+    fn product_watch_uses_current_projection_and_rejects_legacy_profiles() {
+        let current = subscription(
+            Kind::Product,
+            Some("shop"),
+            &Value::Null,
+            "__product_watch_bootstrap__",
+            Some(crate::config::PRODUCT_KEYED_4B3641C2),
+        );
+        assert!(
+            current["payload"]["query"]
+                .as_str()
+                .unwrap()
+                .contains("options { key inline { title dataType values { key title } } }")
+        );
+        for profile in [
+            "m0-2026-10-27",
+            crate::config::ALPHA9,
+            crate::config::ALPHA12,
+        ] {
+            assert!(watch_profile(Kind::Product, Some(profile)).is_err());
+        }
+        assert!(watch_profile(Kind::Product, Some(crate::config::PRODUCT_KEYED_4B3641C2)).is_ok());
+        assert!(watch_profile(Kind::Category, Some(crate::config::ALPHA9)).is_ok());
+        assert!(watch_profile(Kind::Category, Some(crate::config::ALPHA12)).is_err());
     }
 }

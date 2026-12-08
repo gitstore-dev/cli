@@ -1,8 +1,10 @@
 # Typed resource watches
 
 The explicit `gitstore-alpha9-2026-11-05` profile supports typed Namespace,
-Repository, Product, CategoryTaxonomy (`category`) and File streams over the
-configured Admin endpoint, preserving proxy prefixes. These client paths have
+Repository, CategoryTaxonomy (`category`) and File streams over the configured
+Admin endpoint, preserving proxy prefixes. Product watches require the
+source-bound `gitstore-product-keyed-4b3641c2` profile, which uses the keyed
+Product projection for Product events. These client paths have
 controlled test coverage; shipped-version/host/provider qualification remains
 separate. Collection watch is unavailable (DEP-002).
 

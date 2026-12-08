@@ -50,14 +50,6 @@ struct FileRef {
     optional: Option<bool>,
 }
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct OptionDef {
-    name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    title: Option<String>,
-    values: Vec<String>,
-}
-#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum State {
     Active,
@@ -83,6 +75,30 @@ struct ProductSpec {
     options: Option<Vec<OptionDef>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lifecycle: Option<Lifecycle>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OptionDef {
+    key: String,
+    inline: InlineChoiceDefinition,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct InlineChoiceDefinition {
+    title: String,
+    data_type: OptionDataType,
+    values: Vec<ChoiceValueDefinition>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum OptionDataType {
+    Choice,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ChoiceValueDefinition {
+    key: String,
+    title: String,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -270,15 +286,20 @@ pub fn load_for_profile(
     }
     Ok(docs)
 }
-pub fn submit(client: &Client, docs: &[Document]) -> Result<(Value, Option<Error>)> {
+pub fn submit(
+    client: &Client,
+    docs: &[Document],
+    profile: Option<&str>,
+) -> Result<(Value, Option<Error>)> {
     let mut items = vec![];
     let mut stopped: Option<Error> = None;
     for (i, doc) in docs.iter().enumerate() {
         let mut item = json!({"index":i,"kind":doc.input["kind"],"metadata":doc.input["metadata"],"submission":"not-submitted","admission":"unverified","readiness":"unverified"});
         if stopped.is_none() {
             let field = format!("create{}", doc.kind.type_name());
+            let projection = crate::projections::mutation_result_fields(doc.kind, profile);
             let r = graphql::validate(
-                json!({"query":format!("mutation Create($input:Create{}Input!){{{field}(input:$input){{{}{{{}}}}}}}",doc.kind.type_name(),doc.kind.field(),doc.kind.fields()),"variables":{"input":doc.input}}),
+                json!({"query":format!("mutation Create($input:Create{}Input!){{{field}(input:$input){{{}{{{projection}}}}}}}",doc.kind.type_name(),doc.kind.field()),"variables":{"input":doc.input}}),
             )?;
             let response = client.execute(&r);
             match response {
