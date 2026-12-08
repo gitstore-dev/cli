@@ -67,10 +67,12 @@ Roles are created before dependent RoleBindings. The CLI reports existing
 RoleBindings that refer to imported Roles, but this read is not atomic with
 Role creation; concurrent unresolved bindings may begin matching. A protected
 per-resource receipt supports resume, public readback and partial progress.
-Same-name mismatches fail; uncertain mutations are reconciled by reads and are
-never blindly retried. RBAC outcomes distinguish server acceptance and public
-observation from unverified admission/readiness. This does not claim all
-deployments expose or support the selected public operations.
+Same-name mismatches fail. A known definite rejection can be retried only when
+a successful public read confirms the resource is absent; forbidden or failed
+reads are not evidence of absence. Uncertain mutations are reconciled by reads
+and are never blindly retried. RBAC outcomes distinguish server acceptance and
+public observation from unverified admission/readiness. This does not claim
+all deployments expose or support the selected public operations.
 
 V2 acquisition, bundle validation, category and RBAC submission/resume, and a
 local plan-only dry-run are implemented. The v2 `--dry-run` reports verified

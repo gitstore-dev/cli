@@ -56,12 +56,15 @@ progress report that caveat and the pre-existing names.
 
 RBAC execution uses a separate protected `rbac-v2` receipt. It records
 per-resource states before mutations, observes exact public readback and
-resumes without blindly retrying uncertain mutations. Existing matching
-resources are reported; same-name differences stop the import. An unresolved
-mutation remains uncertain until a public read reconciles it. Transport
-acceptance and public readback do not establish terminal admission or
-readiness. Mixed bundles complete category submission before RBAC submission;
-failures preserve both receipts and return machine-readable partial progress.
+resumes without blindly retrying uncertain mutations. A definite mutation
+rejection can be retried on resume only after a successful public read
+authoritatively confirms absence; a forbidden or failed read is not evidence
+of absence. Existing matching resources are reported; same-name differences
+stop the import. An unresolved mutation remains uncertain until a public read
+reconciles it. Transport acceptance and public readback do not establish
+terminal admission or readiness. Mixed bundles complete category submission
+before RBAC submission; failures preserve both receipts and return
+machine-readable partial progress.
 The RBAC mutation resolver authorizes each write against its actual request
 principal. No claim is made that GraphQL and Git identities are bound.
 
