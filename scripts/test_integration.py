@@ -12,6 +12,8 @@ import time
 import urllib.request
 import uuid
 
+from integration_readiness import wait_for_namespace_ready
+
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / 'tests/integration'
 IMAGES = [f'ghcr.io/gitstore-dev/{name}:latest' for name in
@@ -206,8 +208,9 @@ def main():
             graphql('mutation($input:CreateNamespaceInput!){createNamespace(input:$input){namespace{id}}}',
                     {'input': {'apiVersion': 'gitstore.dev/v1beta1', 'kind': 'Namespace',
                                'metadata': {'name': namespace}, 'spec': {'title': 'CLI CI', 'tier': 'ORGANIZATION'}}})
-            # This particular rejection occurs before admission; all other mutation
-            # errors fail immediately, rather than risking duplicate submissions.
+            wait_for_namespace_ready(graphql, namespace)
+            # These exact readiness errors occur before mutation admission; all
+            # other errors fail immediately rather than risking duplicate submissions.
             deadline = time.monotonic() + 120
             while True:
                 try:
@@ -217,7 +220,11 @@ def main():
                                        'spec': {'defaultBranch': 'main', 'visibility': 'PRIVATE', 'storageClass': 'standard'}}})
                     break
                 except RuntimeError as error:
-                    if 'namespace system repository is unavailable' not in str(error) or time.monotonic() > deadline:
+                    message = str(error)
+                    if (
+                        'namespace system repository is unavailable' not in message
+                        and 'tier unavailable: namespace origin not installed' not in message
+                    ) or time.monotonic() > deadline:
                         raise
                     time.sleep(1)
             deadline = time.monotonic() + 120
