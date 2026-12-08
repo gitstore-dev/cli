@@ -8,6 +8,51 @@ requires latest images with the alpha.12 namespace-inference contract and cannot
 be combined with `--alpha9`. It reports submission/materialization separately from
 unverified terminal admission and readiness. It is opt-in, not added to normal CI.
 
+For the standalone v2 CategoryTaxonomy submission/resume check against published
+images, run:
+
+```sh
+scripts/test-integration.sh --seed-v2-categories
+```
+
+This verifies an interrupted accepted batch, resume, a zero-push rerun, and
+public CategoryTaxonomy readback. It does not exercise RBAC.
+
+For the full v2 CategoryTaxonomy and RBAC check, build the GitStore API from a
+clean worktree at the intended committed source revision, then run:
+
+```sh
+GITSTORE_SOURCE=/path/to/GitStore
+GITSTORE_REVISION=71411280d91bbf422d558f16d2f5cdaa927af08d
+GITSTORE_BUILD_TREE=/path/to/gitstore-cli/target/gitstore-api-build
+GITSTORE_API_IMAGE=gitstore-api:test-71411280
+git -C "$GITSTORE_SOURCE" fetch --no-tags origin main
+git -C "$GITSTORE_SOURCE" worktree add --detach \
+  "$GITSTORE_BUILD_TREE" "$GITSTORE_REVISION"
+docker build -f "$GITSTORE_BUILD_TREE/docker/api.Dockerfile" \
+  --build-arg "GIT_REVISION=$GITSTORE_REVISION" \
+  -t "$GITSTORE_API_IMAGE" "$GITSTORE_BUILD_TREE"
+cargo build --locked -p gs
+GITSTORE_CI_API_IMAGE="$GITSTORE_API_IMAGE" \
+GITSTORE_CI_API_REVISION="$GITSTORE_REVISION" \
+GITSTORE_IMAGE_RBAC_V2_ARCHIVE=/absolute/path/to/reviewed-v2-rbac.tar.gz \
+scripts/test-integration.sh --seed-v2
+```
+
+The runner uses the built API image and published latest Git-service/controller
+images. It selects OPA, enables dynamic writes, and bootstraps the synthetic
+`admin` subject; credentials, Compose project, repositories and volumes are
+isolated to the run. It interrupts the v2 CategoryTaxonomy starter after an
+accepted Git batch, resumes and verifies the public category inventory, then
+imports the reviewed RBAC archive with an exact operator Group attestation and
+verifies public Role/RoleBinding reads and a zero-change resume. The archive is
+a local validation fixture, not a published release artifact; its expected
+digest is `sha256:1836d8903b4bbabff432c0050feb1c3db2378e084784871f2ab7c4b2357e2a4f`.
+The published `rbac:0.2.0-demo` tag is a legacy v1 package. Group existence or
+membership is never inferred or claimed. If the new namespace's system
+repository has no branch, the test initializes an empty `main` commit through
+public Git using libgit2; this creates no RBAC resources or Groups.
+
 Run from the repository root with Python 3, Docker Compose v2, the pinned Rust
 toolchain, and access to public GHCR images:
 
@@ -58,6 +103,10 @@ admin credentials, and disposable volumes. Image-native `gitctl` generates user 
 signing material and enrolls the controller service account before controller startup.
 The bootstrap follows GitStore CI and `gitstore-dev/quickstart`, using the current
 cluster-scoped service-account enrollment interface. No sibling checkout is required.
+The published Git service image is scratch-based and has no shell or probe utilities;
+the latest-image overlay gates API startup on a pinned Alpine sidecar's TCP readiness
+probe for port 50051. This confirms the listener is reachable, not gRPC health or
+application-level readiness.
 Runtime secrets stay in protected temporary files or project volumes, never command
 arguments or committed fixtures. Failure diagnostics include redacted service logs.
 The runner removes its containers, network, volumes, and temporary files on exit.

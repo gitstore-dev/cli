@@ -1,4 +1,4 @@
-"""Run CLI acceptance checks against isolated published GitStore :latest images."""
+"""Run CLI acceptance checks against an isolated GitStore deployment."""
 import json
 import argparse
 import os
@@ -18,13 +18,53 @@ IMAGES = [f'ghcr.io/gitstore-dev/{name}:latest' for name in
           ('api', 'git-service', 'controller-manager')]
 
 
+def validate_latest_git_service_probe(compose, env):
+    configured = subprocess.run(
+        [*compose, 'config', '--format', 'json'],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    services = json.loads(configured.stdout)['services']
+    git_service = services['git-service']
+    if not git_service.get('healthcheck', {}).get('disable'):
+        raise RuntimeError('latest git-service must not run an in-image shell healthcheck')
+
+    probe = services.get('git-service-probe')
+    expected_probe = ['CMD', 'nc', '-z', '-w', '1', 'git-service', '50051']
+    if not probe or probe.get('healthcheck', {}).get('test') != expected_probe:
+        raise RuntimeError('latest git-service must use the verified shell-free Alpine TCP probe')
+    if probe.get('image') != 'alpine:3.23.3':
+        raise RuntimeError('latest git-service readiness probe must use the pinned Alpine helper image')
+
+    dependencies = services['api'].get('depends_on', {})
+    if dependencies.get('git-service', {}).get('condition') != 'service_started':
+        raise RuntimeError('latest API must not wait for an in-image git-service healthcheck')
+    if dependencies.get('git-service-probe', {}).get('condition') != 'service_healthy':
+        raise RuntimeError('latest API must wait for the external git-service TCP probe')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--alpha9', action='store_true', help='require pinned shipped alpha.9 image identities')
     parser.add_argument('--seed', action='store_true', help='also qualify v0.1.0 starter seeding and resume against owned latest images')
+    parser.add_argument('--seed-v2-categories', action='store_true', help='verify v2 CategoryTaxonomy submission/resume against published latest images')
+    parser.add_argument('--seed-v2', action='store_true', help='also verify v2 seed submission/resume using a locally built GitStore API image')
     args = parser.parse_args()
     if args.seed and args.alpha9:
         parser.error('--seed requires the namespace-inference alpha.12 contract, not alpha.9')
+    if (args.seed_v2 or args.seed_v2_categories) and args.alpha9:
+        parser.error('v2 seed checks require the namespace-inference alpha.12 contract, not alpha.9')
+    if args.seed_v2:
+        archive = os.environ.get('GITSTORE_IMAGE_RBAC_V2_ARCHIVE')
+        if not archive or not Path(archive).is_absolute() or not Path(archive).is_file():
+            parser.error('--seed-v2 requires GITSTORE_IMAGE_RBAC_V2_ARCHIVE to name an existing absolute v2 RBAC archive')
+        api_image = os.environ.get('GITSTORE_CI_API_IMAGE')
+        api_revision = os.environ.get('GITSTORE_CI_API_REVISION')
+        if not api_image or not api_revision:
+            parser.error('--seed-v2 requires a locally built GITSTORE_CI_API_IMAGE and its exact GITSTORE_CI_API_REVISION')
     pinned = json.loads((FIXTURE / 'alpha9-images.json').read_text()) if args.alpha9 else None
     with tempfile.TemporaryDirectory(prefix='gs-images-') as directory:
         state = Path(directory)
@@ -41,6 +81,17 @@ def main():
         config = (FIXTURE / 'gitstore.toml').read_text()
         if not pinned:
             config = config.replace('[api.auth.jwt]', '[api.auth.static_users.jwt]')
+        if args.seed_v2:
+            local_provider = '[api.auth.authz]\nprovider = "rbac-local"\n'
+            opa_provider = (
+                '[api.auth.authz]\nprovider = "opa"\n'
+                '[api.auth.opa]\n'
+                'writes_enabled = true\n'
+                'initial_admin_subject = "admin"\n'
+            )
+            if local_provider not in config:
+                raise RuntimeError('integration config did not contain the expected rbac-local provider')
+            config = config.replace(local_provider, opa_provider, 1)
         for marker in ('__CI_JWT_SECRET__', '__CI_HMAC_SECRET__'):
             secret = secrets.token_hex(32)
             sensitive.append(secret)
@@ -55,6 +106,9 @@ def main():
         if pinned:
             for service, variable in [('api', 'API'), ('git-service', 'GIT'), ('controller-manager', 'CONTROLLER')]:
                 env['GITSTORE_CI_' + variable + '_IMAGE'] = pinned['images'][service]
+        elif args.seed_v2:
+            for name in ('GIT', 'CONTROLLER'):
+                env.pop('GITSTORE_CI_' + name + '_IMAGE', None)
         else:
             # The normal compatibility lane must not inherit a caller's override.
             for name in ('API', 'GIT', 'CONTROLLER'):
@@ -65,7 +119,8 @@ def main():
             compose.extend(['--file', str(FIXTURE / 'compose-latest.yml')])
 
         def run(args, **kwargs):
-            return subprocess.run(args, cwd=ROOT, env=env, check=True, timeout=300, **kwargs)
+            timeout = kwargs.pop('timeout', 300)
+            return subprocess.run(args, cwd=ROOT, env=env, check=True, timeout=timeout, **kwargs)
 
         def dc(*args, **kwargs):
             return run([*compose, *args], **kwargs)
@@ -79,16 +134,33 @@ def main():
         proxy = None
         try:
             dc('config', '--quiet')
-            dc('pull', '--policy', 'always')
             if not pinned:
-                # Copy the exact published binary for shell-based fixture setup;
-                # the actual API service still runs its unmodified runtime image.
-                container = run(['docker', 'create', IMAGES[0]], capture_output=True, text=True).stdout.strip()
+                validate_latest_git_service_probe(compose, env)
+            if args.seed_v2:
+                for image in (IMAGES[1], IMAGES[2], 'alpine:3.23.3'):
+                    run(['docker', 'pull', image])
+            else:
+                dc('pull', '--policy', 'always')
+            if not pinned:
+                # The shell helper services use the exact API binary selected for
+                # this run; the API service image remains the configured runtime image.
+                api_source = os.environ.get('GITSTORE_CI_API_IMAGE', IMAGES[0]) if args.seed_v2 else IMAGES[0]
+                container = run(['docker', 'create', api_source], capture_output=True, text=True).stdout.strip()
                 try:
                     run(['docker', 'cp', container + ':/app/api', str(state / 'api')])
                 finally:
                     run(['docker', 'rm', container], stdout=subprocess.DEVNULL)
-            for image in pinned['images'].values() if pinned else IMAGES:
+            if pinned:
+                images_to_check = list(pinned['images'].values())
+            elif args.seed_v2:
+                images_to_check = [
+                    os.environ['GITSTORE_CI_API_IMAGE'],
+                    IMAGES[1],
+                    IMAGES[2],
+                ]
+            else:
+                images_to_check = IMAGES
+            for image in images_to_check:
                 # Record moving-tag provenance, without dumping container environment.
                 run(['docker', 'image', 'inspect', '--format',
                      '{{json .RepoDigests}} revision={{index .Config.Labels "org.opencontainers.image.revision"}}', image])
@@ -97,6 +169,11 @@ def main():
                         '{{index .Config.Labels "org.opencontainers.image.revision"}}', image], capture_output=True, text=True).stdout.strip()
                     if revision != pinned['sourceRevision']:
                         raise RuntimeError('pinned image source revision label mismatch; refusing conformance startup')
+                elif args.seed_v2 and image == os.environ['GITSTORE_CI_API_IMAGE']:
+                    revision = run(['docker', 'image', 'inspect', '--format',
+                        '{{index .Config.Labels "org.opencontainers.image.revision"}}', image], capture_output=True, text=True).stdout.strip()
+                    if revision != os.environ['GITSTORE_CI_API_REVISION']:
+                        raise RuntimeError('local API image source revision label mismatch; refusing v2 seed startup')
             dc('up', '--detach', '--wait', '--wait-timeout', '180')
 
             def endpoint(port):
@@ -201,15 +278,33 @@ credential_file = {json.dumps(str(state / 'git-credential.json'))}
             if args.seed:
                 suites.append(('Seed and resume', ['cargo', 'test', '--locked', '-p', 'gs', '--test', 'seed_images', '--',
                                                   '--ignored', '--nocapture', '--test-threads=1']))
+            if args.seed_v2_categories:
+                suites = [
+                    ('V2 CategoryTaxonomy seed and resume',
+                     [sys.executable, 'scripts/test_seed_v2_integration.py', '--categories-only'])
+                ]
+            elif args.seed_v2:
+                suites.append(('V2 seed and resume', [sys.executable, 'scripts/test_seed_v2_integration.py']))
             for name, command in suites:
                 print(f'Running {name}', flush=True)
                 try:
-                    run(command)
+                    timeout = 900 if name in (
+                        'V2 seed and resume', 'V2 CategoryTaxonomy seed and resume'
+                    ) else 300
+                    run(command, timeout=timeout)
                 except subprocess.CalledProcessError:
                     failures.append(name)
             if failures:
                 raise RuntimeError('Failed suites: ' + ', '.join(failures))
-            print('PASS: CLI compatibility against ' + ('pinned shipped alpha.9 images.' if pinned else 'published GitStore :latest images.'), flush=True)
+            if pinned:
+                scope = 'pinned shipped alpha.9 images'
+            elif args.seed_v2_categories:
+                scope = 'v2 CategoryTaxonomy seed/resume against published GitStore :latest images'
+            elif args.seed_v2:
+                scope = 'v2 CategoryTaxonomy/RBAC seed/resume against the selected current-source API'
+            else:
+                scope = 'published GitStore :latest images'
+            print('PASS: ' + scope + '.', flush=True)
         except BaseException:
             failed = True
             # Capture before printing so fixture credentials can be redacted.

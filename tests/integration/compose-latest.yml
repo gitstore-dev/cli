@@ -16,8 +16,34 @@ services:
     volumes:
       - ${GITSTORE_CI_STATE:?integration state is required}/api:/bootstrap/api:ro
 
+  git-service:
+    # The published service image is scratch-based and has no shell or probe
+    # utilities. Readiness is checked from a disposable Alpine sidecar below.
+    healthcheck: !override
+      disable: true
+
+  git-service-probe:
+    image: alpine:3.23.3
+    command: [/bin/sh, -ec, 'while true; do sleep 3600; done']
+    depends_on:
+      git-service:
+        condition: service_started
+    healthcheck:
+      test: [CMD, nc, -z, -w, '1', git-service, '50051']
+      interval: 2s
+      timeout: 2s
+      retries: 60
+      start_period: 2s
+
   api:
     command: !override [/app/api, --config-file, /etc/gitstore/gitstore.toml, --serviceaccount-signing-key-file, /run/api-issuer/serviceaccount-signing-key]
+    depends_on: !override
+      credential-bootstrap:
+        condition: service_completed_successfully
+      git-service:
+        condition: service_started
+      git-service-probe:
+        condition: service_healthy
     healthcheck:
       test: !override [CMD, /app/api, gitctl, healthcheck]
 
