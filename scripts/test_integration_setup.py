@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_integration
+import test_seed_v2_integration
 
 
 class LatestGitServiceProbeTests(unittest.TestCase):
@@ -55,6 +56,30 @@ class LatestGitServiceProbeTests(unittest.TestCase):
         self.services["api"]["depends_on"]["git-service-probe"]["condition"] = "service_started"
         with self.assertRaisesRegex(RuntimeError, "must wait for the external git-service TCP probe"):
             self.validate()
+
+
+class SeedV2GitReadinessTests(unittest.TestCase):
+    def test_retries_authorization_and_not_found_during_provisioning(self):
+        for status in (403, 404, 409, 503):
+            with self.subTest(status=status):
+                self.assertTrue(test_seed_v2_integration.retry_system_git_probe(status))
+
+    def test_does_not_retry_authentication_or_server_errors(self):
+        for status in (401, 500):
+            with self.subTest(status=status):
+                self.assertFalse(test_seed_v2_integration.retry_system_git_probe(status))
+
+
+class IntegrationStartupTests(unittest.TestCase):
+    def test_waits_for_healthchecked_entrypoints_only(self):
+        calls = []
+        test_integration.start_integration_services(
+            lambda *args: calls.append(args)
+        )
+        self.assertEqual(
+            [("up", "--detach", "--wait", "--wait-timeout", "180", "api", "controller-manager")],
+            calls,
+        )
 
 
 if __name__ == "__main__":

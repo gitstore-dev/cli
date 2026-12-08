@@ -46,6 +46,10 @@ def validate_latest_git_service_probe(compose, env):
         raise RuntimeError('latest API must wait for the external git-service TCP probe')
 
 
+def start_integration_services(dc):
+    dc('up', '--detach', '--wait', '--wait-timeout', '180', 'api', 'controller-manager')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--alpha9', action='store_true', help='require pinned shipped alpha.9 image identities')
@@ -174,7 +178,7 @@ def main():
                         '{{index .Config.Labels "org.opencontainers.image.revision"}}', image], capture_output=True, text=True).stdout.strip()
                     if revision != os.environ['GITSTORE_CI_API_REVISION']:
                         raise RuntimeError('local API image source revision label mismatch; refusing v2 seed startup')
-            dc('up', '--detach', '--wait', '--wait-timeout', '180')
+            start_integration_services(dc)
 
             def endpoint(port):
                 address = dc('port', 'api', str(port), capture_output=True, text=True).stdout.strip()
