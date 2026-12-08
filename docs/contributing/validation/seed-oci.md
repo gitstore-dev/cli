@@ -67,20 +67,27 @@ create Groups or claim server-verified membership. Before role creation, the
 CLI records pre-existing bindings that refer to that Role. This is not atomic:
 concurrent unresolved bindings can become effective, and the CLI reports the
 caveat. Mutations are ordered by bundle dependencies, saved in a protected
-per-resource receipt, read back publicly and resumed without blind retries.
+per-resource receipt, read back publicly and resumed without blindly retrying
+uncertain outcomes. A definite rejection is retried only after a successful
+public read confirms absence; failed/forbidden reads and uncertain outcomes do
+not permit retry. Matching observations reconcile without mutation, while
+conflicting resources stop the import.
 The controlled
 `seed::tests::rbac_submission_resumes_lost_role_reply_without_duplicate_mutation`
 test simulates a lost Role mutation response, reconciles it from a public read,
 then submits the dependent RoleBinding exactly once. It also verifies pre-
 existing binding reporting and the concurrency warning. This is simulated
 contract evidence, not live target authorization or deployment support.
+The resume error-state tests cover definite rejection followed by successful
+retry, uncertain outcome with absent or matching public state, conflicting
+state, and a forbidden read; GraphQL classification tests ensure mixed/partial
+error responses are not treated as definite rejection.
 
 The opt-in
-`seed_images::future_data_v2_group_contract_bundle_is_consumable` test previously
-passed against generated v0.2.0 fixture bytes (archive SHA-256
-`1836d8903b4bbabff432c0050feb1c3db2378e084784871f2ab7c4b2357e2a4f`); that
-validates bundle consumption only. The separate current fixture archive was
-not available at its recorded path during this implementation session.
+`seed_images::future_data_v2_group_contract_bundle_is_consumable` test passed
+against generated v0.2.0 fixture bytes (archive SHA-256
+`1836d8903b4bbabff432c0050feb1c3db2378e084784871f2ab7c4b2357e2a4f`); this
+validates bundle consumption only.
 
 The actual GHCR OCI acquisition test also passed:
 
