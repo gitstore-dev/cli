@@ -364,9 +364,22 @@ fn response_error(body: &Value) -> Error {
 }
 
 pub(crate) fn definite_mutation_rejection(body: &Value) -> bool {
-    body["errors"].as_array().is_some_and(|errors| {
-        errors.iter().any(|error| {
-            matches!(
+    let Some(errors) = body["errors"]
+        .as_array()
+        .filter(|errors| !errors.is_empty())
+    else {
+        return false;
+    };
+    if body["data"]
+        .as_object()
+        .is_some_and(|data| data.values().any(Value::is_object))
+    {
+        return false;
+    }
+    errors.iter().all(|error| {
+        let root_scoped = error["path"].as_array().is_none_or(|path| path.len() <= 1);
+        root_scoped
+            && matches!(
                 error["extensions"]["code"].as_str(),
                 Some(
                     "FORBIDDEN"
@@ -380,7 +393,6 @@ pub(crate) fn definite_mutation_rejection(body: &Value) -> bool {
                         | "GRAPHQL_PARSE_FAILED"
                 )
             )
-        })
     })
 }
 
@@ -407,5 +419,23 @@ mod tests {
             response_error(&pending).submission.as_deref(),
             Some("unknown")
         );
+
+        let mixed = json!({"errors":[
+            {"extensions":{"code":"FORBIDDEN"}},
+            {"extensions":{"code":"RBAC_COMMIT_OUTCOME_UNKNOWN"}}
+        ]});
+        assert!(!definite_mutation_rejection(&mixed));
+
+        let partial = json!({
+            "data":{"createRole":{"role":{"metadata":{"name":"reader"}}}},
+            "errors":[{"extensions":{"code":"FORBIDDEN"}}]
+        });
+        assert!(!definite_mutation_rejection(&partial));
+
+        let nested = json!({
+            "data":{"createRole":null},
+            "errors":[{"path":["createRole","role"],"extensions":{"code":"FORBIDDEN"}}]
+        });
+        assert!(!definite_mutation_rejection(&nested));
     }
 }

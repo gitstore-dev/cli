@@ -717,7 +717,7 @@ fn execute_v2_rbac_with_client(execution: RbacExecution<'_>) -> Result<Value> {
                 continue;
             }
             match status.as_str() {
-                "pending" => {}
+                "pending" | "rejected" => {}
                 "mutation-in-progress" | "transport-accepted" => {
                     let mut error = Error::remote(
                         "RBAC mutation may have succeeded but the public read does not yet show the resource; refusing to retry",
@@ -2082,6 +2082,160 @@ mod tests {
             requirements: json!({"groups":["system:group:readers"]}),
         }
     }
+    #[derive(Clone, Copy)]
+    enum RbacRoleScenario {
+        RejectedThenAccepted,
+        UnknownAndAbsent,
+        UnknownAndMatching,
+        RejectedThenConflicting,
+        RejectedThenForbiddenRead,
+    }
+    fn role_value(input: &Value, conflicting: bool) -> Value {
+        json!({
+            "apiVersion":input["apiVersion"],
+            "kind":"Role",
+            "metadata":{
+                "name":input["metadata"]["name"],
+                "namespace":input["metadata"]["namespace"],
+                "uid":"role-uid",
+                "resourceVersion":"1"
+            },
+            "spec":{"rules":[{
+                "resources":if conflicting { json!(["files"]) } else { input["spec"]["rules"][0]["resources"].clone() },
+                "verbs":input["spec"]["rules"][0]["verbs"],
+                "resourceNames":null,
+                "when":null
+            }]}
+        })
+    }
+    fn serve_rbac_role_scenario(
+        scenario: RbacRoleScenario,
+        request_count: usize,
+    ) -> (String, JoinHandle<usize>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/graphql", server.server_addr());
+        let worker = thread::spawn(move || {
+            let mut role: Option<Value> = None;
+            let mut role_queries = 0;
+            let mut mutations = 0;
+            for _ in 0..request_count {
+                let mut request = server
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap()
+                    .expect("expected GraphQL request");
+                let mut text = String::new();
+                request.as_reader().read_to_string(&mut text).unwrap();
+                let envelope: Value = serde_json::from_str(&text).unwrap();
+                let operation = envelope["query"].as_str().unwrap();
+                let response = if operation.contains("roleBindings(namespace:") {
+                    json!({"data":{"roleBindings":{"edges":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}})
+                } else if operation.contains("role(by:") {
+                    role_queries += 1;
+                    match (scenario, role_queries) {
+                        (RbacRoleScenario::RejectedThenConflicting, 2) => {
+                            json!({"data":{"role":role_value(
+                                &json!({
+                                    "apiVersion":bundle::V2_RBAC_API,
+                                    "metadata":{"name":"reader","namespace":"shop"},
+                                    "spec":{"rules":[{"resources":["repositories"],"verbs":["get"]}]}
+                                }),
+                                true
+                            )}})
+                        }
+                        (RbacRoleScenario::RejectedThenForbiddenRead, 2) => {
+                            json!({"data":{"role":null},"errors":[{"path":["role"],"extensions":{"code":"FORBIDDEN"}}]})
+                        }
+                        _ => match &role {
+                            Some(role) => json!({"data":{"role":role}}),
+                            None => {
+                                json!({"data":{"role":null},"errors":[{"path":["role"],"extensions":{"code":"NOT_FOUND"}}]})
+                            }
+                        },
+                    }
+                } else if operation.contains("createRole") {
+                    mutations += 1;
+                    let input = &envelope["variables"]["input"];
+                    let first_attempt = mutations == 1;
+                    let known_rejection = matches!(
+                        scenario,
+                        RbacRoleScenario::RejectedThenAccepted
+                            | RbacRoleScenario::RejectedThenConflicting
+                            | RbacRoleScenario::RejectedThenForbiddenRead
+                    ) && first_attempt;
+                    let uncertain = matches!(
+                        scenario,
+                        RbacRoleScenario::UnknownAndAbsent | RbacRoleScenario::UnknownAndMatching
+                    ) && first_attempt;
+                    if uncertain && matches!(scenario, RbacRoleScenario::UnknownAndMatching) {
+                        role = Some(role_value(input, false));
+                    }
+                    if known_rejection {
+                        json!({"data":{"createRole":null},"errors":[{"path":["createRole"],"extensions":{"code":"FORBIDDEN"}}]})
+                    } else if uncertain {
+                        json!({"data":{"createRole":null},"errors":[{"path":["createRole"],"extensions":{"code":"RBAC_COMMIT_OUTCOME_UNKNOWN"}}]})
+                    } else {
+                        role = Some(role_value(input, false));
+                        json!({"data":{"createRole":{"role":role}}})
+                    }
+                } else {
+                    panic!("unexpected RBAC operation: {operation}");
+                };
+                request
+                    .respond(tiny_http::Response::from_string(response.to_string()))
+                    .unwrap();
+            }
+            mutations
+        });
+        (endpoint, worker)
+    }
+    fn rbac_test_package() -> bundle::V2Package {
+        let mut package = rbac_fixture();
+        package.resources.truncate(1);
+        package
+    }
+    fn rbac_test_import(
+        client: &graphql::Client,
+        endpoint: &str,
+        state: &Path,
+        package: &bundle::V2Package,
+        resume: bool,
+    ) -> Result<Value> {
+        execute_v2_rbac_with_client(RbacExecution {
+            client,
+            namespace: "shop",
+            requested: state,
+            resume,
+            package,
+            manifest_digest: None,
+            attestation: json!({
+                "status":"operator-attested-not-server-verified",
+                "serverVerified":false,
+                "acknowledgedGroups":["system:group:readers"]
+            }),
+            identity: json!({"endpoint":endpoint,"account":"operator","issuer":"https://issuer.example"}),
+        })
+    }
+    fn run_rbac_role_scenario(
+        scenario: RbacRoleScenario,
+        request_count: usize,
+    ) -> (
+        graphql::Client,
+        String,
+        tempfile::TempDir,
+        bundle::V2Package,
+        JoinHandle<usize>,
+    ) {
+        let package = rbac_test_package();
+        let state = test_tempdir();
+        let (endpoint, worker) = serve_rbac_role_scenario(scenario, request_count);
+        let client = graphql::Client::for_seed(
+            &endpoint,
+            credentials::Secret::new("synthetic".into()).unwrap(),
+            Duration::from_secs(20),
+        )
+        .unwrap();
+        (client, endpoint, state, package, worker)
+    }
     #[test]
     fn v2_preview_is_bounded_dependency_ordered_and_rechecks_staged_content() {
         let package = v2_fixture();
@@ -2751,6 +2905,99 @@ credential_file={:?}
                 .contains("not atomic")
         );
         assert_eq!(worker.join().unwrap(), vec!["Role", "RoleBinding"]);
+    }
+    #[test]
+    fn rbac_known_rejection_retries_after_authoritative_absence_on_resume() {
+        let (client, endpoint, state, package, worker) =
+            run_rbac_role_scenario(RbacRoleScenario::RejectedThenAccepted, 6);
+        let path = &package.resources[0].path;
+        let rejected =
+            rbac_test_import(&client, &endpoint, state.path(), &package, false).unwrap_err();
+        assert_eq!(rejected.code, "CREDENTIAL");
+        assert_eq!(rejected.stage, "graphql");
+        assert_eq!(rejected.submission, None);
+        assert_eq!(
+            rejected.progress.as_ref().unwrap()["resourceStatuses"][path],
+            "rejected"
+        );
+
+        let result = rbac_test_import(&client, &endpoint, state.path(), &package, true).unwrap();
+        assert_eq!(result["resources"][path], "observed-match");
+        assert_eq!(worker.join().unwrap(), 2);
+    }
+    #[test]
+    fn rbac_uncertain_mutation_with_authoritative_absence_is_never_retried() {
+        let (client, endpoint, state, package, worker) =
+            run_rbac_role_scenario(RbacRoleScenario::UnknownAndAbsent, 4);
+        let path = &package.resources[0].path;
+        let unknown =
+            rbac_test_import(&client, &endpoint, state.path(), &package, false).unwrap_err();
+        assert_eq!(unknown.code, "REMOTE_FAILURE");
+        assert_eq!(unknown.submission.as_deref(), Some("unknown"));
+        assert_eq!(
+            unknown.progress.as_ref().unwrap()["resourceStatuses"][path],
+            "mutation-in-progress"
+        );
+
+        let still_unknown =
+            rbac_test_import(&client, &endpoint, state.path(), &package, true).unwrap_err();
+        assert_eq!(still_unknown.submission.as_deref(), Some("unknown"));
+        assert_eq!(
+            still_unknown.progress.as_ref().unwrap()["resourceStatuses"][path],
+            "mutation-in-progress"
+        );
+        assert_eq!(worker.join().unwrap(), 1);
+    }
+    #[test]
+    fn rbac_uncertain_mutation_reconciles_matching_public_resource_without_retry() {
+        let (client, endpoint, state, package, worker) =
+            run_rbac_role_scenario(RbacRoleScenario::UnknownAndMatching, 4);
+        let path = &package.resources[0].path;
+        let unknown =
+            rbac_test_import(&client, &endpoint, state.path(), &package, false).unwrap_err();
+        assert_eq!(unknown.submission.as_deref(), Some("unknown"));
+
+        let result = rbac_test_import(&client, &endpoint, state.path(), &package, true).unwrap();
+        assert_eq!(result["resources"][path], "observed-match");
+        assert_eq!(worker.join().unwrap(), 1);
+    }
+    #[test]
+    fn rbac_rejected_mutation_with_conflicting_resource_does_not_retry() {
+        let (client, endpoint, state, package, worker) =
+            run_rbac_role_scenario(RbacRoleScenario::RejectedThenConflicting, 4);
+        let path = &package.resources[0].path;
+        let rejected =
+            rbac_test_import(&client, &endpoint, state.path(), &package, false).unwrap_err();
+        assert_eq!(rejected.submission, None);
+
+        let conflict =
+            rbac_test_import(&client, &endpoint, state.path(), &package, true).unwrap_err();
+        assert_eq!(conflict.code, "CONFLICT");
+        assert_eq!(
+            conflict.progress.as_ref().unwrap()["resourceStatuses"][path],
+            "rejected"
+        );
+        assert_eq!(worker.join().unwrap(), 1);
+    }
+    #[test]
+    fn rbac_forbidden_resume_read_is_not_treated_as_authoritative_absence() {
+        let (client, endpoint, state, package, worker) =
+            run_rbac_role_scenario(RbacRoleScenario::RejectedThenForbiddenRead, 4);
+        let path = &package.resources[0].path;
+        let rejected =
+            rbac_test_import(&client, &endpoint, state.path(), &package, false).unwrap_err();
+        assert_eq!(rejected.submission, None);
+
+        let denied =
+            rbac_test_import(&client, &endpoint, state.path(), &package, true).unwrap_err();
+        assert_eq!(denied.code, "CREDENTIAL");
+        let receipt: RbacReceipt = serde_json::from_value(
+            input::json(&input::protected(&state.path().join("rbac-v2/receipt.json")).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(receipt.statuses[path], "rejected");
+        assert_eq!(worker.join().unwrap(), 1);
     }
     #[test]
     fn repository_target_requires_exact_namespace_and_incarnation() {
