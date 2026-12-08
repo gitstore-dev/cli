@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import integration_readiness
 import test_integration
-import test_seed_v2_integration
 
 
 class LatestGitServiceProbeTests(unittest.TestCase):
@@ -58,16 +58,75 @@ class LatestGitServiceProbeTests(unittest.TestCase):
             self.validate()
 
 
-class SeedV2GitReadinessTests(unittest.TestCase):
-    def test_retries_authorization_and_not_found_during_provisioning(self):
-        for status in (403, 404, 409, 503):
-            with self.subTest(status=status):
-                self.assertTrue(test_seed_v2_integration.retry_system_git_probe(status))
+class NamespaceReadinessTests(unittest.TestCase):
+    def test_waits_for_ready_status_and_exact_authorization_readiness(self):
+        responses = iter([
+            {"namespace": {"status": {"conditions": [
+                {"type": "Ready", "status": "TRUE"},
+                {"type": "SystemRepoReady", "status": "FALSE"},
+            ]}}},
+            {"namespace": {"status": {"conditions": [
+                {"type": "Ready", "status": "TRUE"},
+                {"type": "SystemRepoReady", "status": "TRUE"},
+            ]}}},
+            {"repository": {"id": "repo-id"}},
+            RuntimeError("AUTHORIZATION_UNAVAILABLE"),
+            {"namespace": {"status": {"conditions": [
+                {"type": "Ready", "status": "TRUE"},
+                {"type": "SystemRepoReady", "status": "TRUE"},
+            ]}}},
+            {"repository": {"id": "repo-id"}},
+            {"accessReview": {"status": {"allowed": True, "hypothetical": False}}},
+        ])
+        calls = []
 
-    def test_does_not_retry_authentication_or_server_errors(self):
-        for status in (401, 500):
-            with self.subTest(status=status):
-                self.assertFalse(test_seed_v2_integration.retry_system_git_probe(status))
+        def graphql(query, variables):
+            calls.append((query, variables))
+            response = next(responses)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        with patch.object(integration_readiness.time, "sleep") as sleep:
+            integration_readiness.wait_for_namespace_ready(graphql, "test-ns", timeout=10)
+        self.assertEqual(len(calls), 7)
+        self.assertEqual(calls[0][1], {"by": {"name": "test-ns"}})
+        self.assertEqual(calls[3][0], integration_readiness.SYSTEM_REPOSITORY_ACCESS_REVIEW_QUERY)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_does_not_retry_other_authorization_failures(self):
+        responses = iter([
+            {"namespace": {"status": {"conditions": [
+                {"type": "Ready", "status": "TRUE"},
+                {"type": "SystemRepoReady", "status": "TRUE"},
+            ]}}},
+            {"repository": {"id": "repo-id"}},
+            RuntimeError("FORBIDDEN"),
+        ])
+
+        def graphql(_query, _variables):
+            response = next(responses)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        with patch.object(integration_readiness.time, "sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "FORBIDDEN"):
+                integration_readiness.wait_for_namespace_ready(graphql, "test-ns")
+        sleep.assert_not_called()
+
+    def test_reports_bounded_timeout_and_last_conditions(self):
+        condition = {"type": "SystemRepoReady", "status": "FALSE"}
+        with patch.object(integration_readiness.time, "monotonic", side_effect=[0, 0, 2]):
+            with patch.object(integration_readiness.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, "conditions=.*SystemRepoReady"):
+                    integration_readiness.wait_for_namespace_ready(
+                        lambda _query, _variables: {
+                            "namespace": {"status": {"conditions": [condition]}}
+                        },
+                        "test-ns",
+                        timeout=1,
+                    )
 
 
 class IntegrationStartupTests(unittest.TestCase):

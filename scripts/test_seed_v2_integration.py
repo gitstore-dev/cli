@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 import uuid
 
+from integration_readiness import wait_for_namespace_ready
+
 ROOT = Path(__file__).resolve().parent.parent
 CLI = ROOT / "target/debug/gs"
 RBAC_ARCHIVE_DIGEST = "sha256:1836d8903b4bbabff432c0050feb1c3db2378e084784871f2ab7c4b2357e2a4f"
@@ -74,10 +76,6 @@ def cli_command(config, credential, args, timeout=600):
     except json.JSONDecodeError:
         fail("gs returned invalid JSON output")
     return output.get("data", output)
-
-
-def retry_system_git_probe(status):
-    return status in (403, 404, 409, 503)
 
 
 def assert_partial_local_preview(preview):
@@ -226,6 +224,10 @@ def main():
             }
         },
     )
+    wait_for_namespace_ready(
+        lambda query, variables: graphql(endpoint, token, query, variables),
+        namespace,
+    )
 
     auth = base64.b64encode(("admin:" + password).encode()).decode()
     system_url = (
@@ -244,9 +246,9 @@ def main():
                     break
         except urllib.error.HTTPError as error:
             last_status = error.code
-            if error.code == 401:
+            if error.code in (401, 403):
                 fail("Synthetic Git credentials were rejected")
-            if not retry_system_git_probe(error.code):
+            if error.code not in (404, 409, 503):
                 fail(f"System Git repository check failed with HTTP {error.code}")
         if time.monotonic() >= deadline:
             suffix = f" (last HTTP {last_status})" if last_status else ""
