@@ -13,6 +13,31 @@
 - Sync a first local commit to an empty remote branch, detecting concurrent
   branch creation without forcing the update.
 
+## [0.1.0-alpha.13](https://github.com/gitstore-dev/cli/compare/v0.1.0-alpha.12...v0.1.0-alpha.13) (2026-12-10)
+
+
+### Features
+
+* **cli:** use current Product schema by default ([d4898a2](https://github.com/gitstore-dev/cli/commit/d4898a2ff11f516ae08997f9167611b766a23610))
+* render kubectl-style CLI tables ([2e33a73](https://github.com/gitstore-dev/cli/commit/2e33a7347d7d7f8f08819a86fcb9344e827dc75f))
+* **seed:** add local v2 plan-only dry-run ([2f40399](https://github.com/gitstore-dev/cli/commit/2f403991bf07fb27485144433212e4000289fd80))
+* **seed:** default to v2 and validate group identifiers ([0803181](https://github.com/gitstore-dev/cli/commit/08031818afbe222f930faaffabf1b67ef2bddeaf))
+* **seed:** fetch verified OCI artifacts with bounded offline caching ([5089def](https://github.com/gitstore-dev/cli/commit/5089def0413ebbe4534cf236582b7fee31ec99d6))
+* **seed:** import v0.1.0 datasets with resumable Git batches ([8cedf40](https://github.com/gitstore-dev/cli/commit/8cedf4028221de9e0b2202217a466eac6db403c1))
+* **seed:** submit and resume v2 RBAC bundles ([877c483](https://github.com/gitstore-dev/cli/commit/877c48311c3b9c3f99b102c162ed175be9ba9d41))
+* **seed:** submit v2 category bundles ([a0da7ed](https://github.com/gitstore-dev/cli/commit/a0da7ed4b43a2ea430fee727e3d90308f94c2fe9))
+
+
+### Bug Fixes
+
+* **ci:** poll integration service readiness ([f265bf9](https://github.com/gitstore-dev/cli/commit/f265bf9f625fa424d7b231d03c1a895ae3d1430a))
+* **ci:** restore release markers and refresh guide audit ([cf257d5](https://github.com/gitstore-dev/cli/commit/cf257d513fb038bc11810e631e7524b4bf507eb3))
+* **packaging:** refresh reviewed Ubuntu OpenSSL inputs ([f433047](https://github.com/gitstore-dev/cli/commit/f43304736e9d2a42535ac1008f157624c7ced95f))
+* restore release markers and dependency notices ([fe72c40](https://github.com/gitstore-dev/cli/commit/fe72c4003c533c078b6ec0a604c3ae156cb4a38b))
+* **seed:** make bundle staging linear ([cfae2a7](https://github.com/gitstore-dev/cli/commit/cfae2a7aba3b29eb748a285590d4dd6db0369978))
+* **seed:** retry definite RBAC rejections safely ([6982314](https://github.com/gitstore-dev/cli/commit/698231470132de3e7b1b15cacd578e2e1fc1c1d4))
+* **site:** refresh audited guide hashes ([9f8ce2e](https://github.com/gitstore-dev/cli/commit/9f8ce2e5877bad00603af229ef0e5163993af3cd))
+
 ## [0.1.0-alpha.12](https://github.com/gitstore-dev/cli/compare/v0.1.0-alpha.11...v0.1.0-alpha.12) (2026-11-26)
 
 
